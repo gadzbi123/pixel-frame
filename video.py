@@ -10,6 +10,8 @@ import json
 import shutil
 import struct
 import subprocess
+import tempfile
+import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -25,6 +27,13 @@ MOST_FRAMES = 300  # 1.2 GB of RGB565 pictures at 1920x1080
 FASTEST = 30       # pictures a second; faster clips are thinned out to this
 
 
+PATIENCE = 180     # seconds a decode may take before it is given up
+
+
+class MissingTool(ValueError):
+    """ffmpeg is not installed."""
+
+
 def is_video(path: Path) -> bool:
     return path.suffix.lower() in SUFFIXES
 
@@ -35,7 +44,7 @@ def check(path: Path) -> None:
     Reads only the headers of its outer boxes, which is quick enough to do between
     two pictures. A file cut short ends inside a box or has no index."""
     if shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None:
-        raise ValueError("videos need ffmpeg: sudo apt install ffmpeg")
+        raise MissingTool("videos need ffmpeg: sudo apt install ffmpeg")
     size, kinds = path.stat().st_size, set()
     with open(path, "rb") as file:
         place = 0
@@ -88,11 +97,17 @@ def _raw(path: Path, size: tuple[int, int], clip: Clip, pixels: str, length: int
     # Decoding stays behind the picture on screen: at low priority, and not on every processor.
     command = ["nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-threads", "3", "-i", str(path),
                "-map", "0:v:0", "-frames:v", str(clip.count), "-vf",
-               f"fps={clip.rate},scale={width}:{height}:force_original_aspect_ratio=increase"
+               # Old camcorder and DVD formats have oblong pixels: make them square first.
+               f"fps={clip.rate},scale='trunc(iw*sar/2)*2':ih,setsar=1,scale={width}:{height}:force_original_aspect_ratio=increase"
                f":flags=lanczos+accurate_rnd+full_chroma_int:out_color_matrix=bt709:out_range={'tv' if pixels == 'yuv420p' else 'pc'}"
                + (":in_color_matrix=bt709" if clip.untagged else "") + f",crop={width}:{height}",
                "-f", "rawvideo", "-pix_fmt", pixels, "pipe:1"]
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    # Its complaints go to a file: a damaged clip has more of them than a pipe holds, and ffmpeg would wait for a reader.
+    complaints = tempfile.TemporaryFile()
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=complaints)
+    limit = threading.Timer(PATIENCE, process.kill)
+    limit.daemon = True
+    limit.start()
     shown = 0
     try:
         while shown < clip.count:
@@ -109,10 +124,15 @@ def _raw(path: Path, size: tuple[int, int], clip: Clip, pixels: str, length: int
             shown += 1
     finally:
         process.stdout.close()
-        process.terminate()  # nothing more is wanted from it
-        trouble = process.stderr.read().decode(errors="replace").strip()
-        process.stderr.close()
+        process.kill()  # nothing more is wanted from it
         process.wait()
+        late = not limit.is_alive()
+        limit.cancel()
+        complaints.seek(-min(2000, complaints.seek(0, 2)), 2)
+        trouble = complaints.read().decode(errors="replace").strip()
+        complaints.close()
+    if late:
+        raise subprocess.TimeoutExpired(command, PATIENCE)
     if not shown:
         raise ValueError(trouble.splitlines()[-1] if trouble else "no picture in the video")
 

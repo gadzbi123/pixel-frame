@@ -22,6 +22,7 @@ import os
 import select
 import signal
 import struct
+import subprocess
 import sys
 import termios
 import threading
@@ -87,19 +88,39 @@ class Pictures:
         self.versions: dict[str, tuple] = {}  # each scene's file and glow mask, as last shown
         self._seen: dict[str, tuple] = {}  # as found by the last scan, settled or not
         self._checked: dict[Path, tuple] = {}  # (stamp, opens) per file, so each version is opened once
+        self._told: dict[Path, str] = {}  # what was last said about a file that is left out
         self.scan(settled=True)
 
     def _candidates(self) -> dict[str, list[Path]]:
         """Every scene's files, in playlist order, the one to prefer first."""
-        found = {name: [path for path in (PICTURES/VIDEOS/f"{name}.mp4", PICTURES/f"{name}.webp") if path.exists()]
-                 for name in SCENES}
-        dropped: dict[str, list[Path]] = {}
-        for folder in (self.folder/VIDEOS, self.folder):
+        found = {name: [] for name in SCENES}
+        for folder, kinds, only in ((PICTURES/VIDEOS, video.SUFFIXES, SCENES), (PICTURES, {".webp"}, SCENES),
+                                    (self.folder/VIDEOS, MEDIA, None), (self.folder, MEDIA, None)):
             for path in sorted(folder.iterdir()) if folder.is_dir() else ():
-                if (path.suffix.lower() in MEDIA and not path.stem.endswith("-glow")
-                        and not path.name.startswith(".") and path.stem not in found):
-                    dropped.setdefault(path.stem, []).append(path)
-        return found | dict(sorted(dropped.items()))
+                if (path.suffix.lower() not in kinds or path.stem.endswith("-glow") or path.name.startswith(".")
+                        or not self._readable(path)):
+                    continue
+                if only is not None and path.stem in only:
+                    found[path.stem].append(path)
+                elif only is None and path.stem not in SCENES:
+                    found.setdefault(path.stem, []).append(path)
+        rest = sorted(name for name in found if name not in SCENES)
+        return {name: found[name] for name in (*SCENES, *rest) if found[name]}
+
+    def _readable(self, path: Path) -> bool:
+        """Whether the name can be printed and sent: names from old archives can hold stray bytes."""
+        try:
+            path.name.encode()
+        except UnicodeEncodeError:
+            self._complain(path, "its name is not UTF-8; rename it")
+            return False
+        return True
+
+    def _complain(self, path: Path, why) -> None:
+        """Say once why a file is left out."""
+        if self._told.get(path) != str(why):
+            self._told[path] = str(why)
+            print(f"Skipping {ascii(path.name)[1:-1]}: {why}", file=sys.stderr, flush=True)
 
     def scan(self, settled: bool = False) -> list[str]:
         """Look again; return the scenes added or changed since the last scan, in playlist order.
@@ -135,11 +156,32 @@ class Pictures:
                     with Image.open(path) as media:
                         media.verify()
                 checked = version, True
+            except video.MissingTool as error:
+                self._complain(path, error)
+                return False  # for now: it may be installed while the frame runs
             except Exception as error:
-                print(f"Skipping {path.name}: {error}", file=sys.stderr, flush=True)
+                self._complain(path, error)
                 checked = version, False
             self._checked[path] = checked
         return checked[1]
+
+    def reject(self, name: str, version: tuple, why) -> None:
+        """This version of a scene's file cannot be shown after all: use its other file, or drop the scene."""
+        path, stamped, _ = version
+        self._complain(path, why)
+        self._checked[path] = stamped, False
+        if self.versions.get(name) != version:
+            return
+        del self.library[name], self.versions[name]
+        for other in self._candidates().get(name, ()):
+            glow = glow_path(name, other)
+            found = other, stamp(other), stamp(glow)
+            if found[1] is not None and self._opens(other, found[1]) and (found[2] is None or self._opens(glow, found[2])):
+                order = [*SCENES, *sorted(set(self.library) - set(SCENES) | {name})]
+                self.library = {key: {**self.library, name: other}[key] for key in dict.fromkeys(order)
+                                if key == name or key in self.library}
+                self.versions[name] = found
+                break
 
 
 def glow_path(name: str, path: Path) -> Path:
@@ -151,10 +193,16 @@ def clip_notes(path: Path) -> dict:
     """What clips.json says about a video; nothing for any other picture."""
     if video.is_video(path):
         try:
-            return json.loads(path.with_name(CLIPS).read_text())[path.stem]
-        except (OSError, ValueError, KeyError):
+            notes = json.loads(path.with_name(CLIPS).read_text())[path.stem]
+            return notes if isinstance(notes, dict) else {}
+        except (OSError, ValueError, KeyError, TypeError):
             pass
     return {}
+
+
+def keeps_its_weather(name: str, path: Path) -> bool:
+    """Whether a picture has weather of its own, or none can reach it."""
+    return clip_notes(path).get("weather") == "own" if video.is_video(path) else name in OWN_WEATHER
 
 
 def keeps_its_light(name: str, path: Path) -> bool:
@@ -177,22 +225,31 @@ def scene_at(names, when: float, seconds_per_scene: float) -> tuple[str, float]:
 
 
 class Programme:
-    """Which scene is on: the clock's playlist, apart from scenes held out of turn.
+    """Which scene is due: the clock's playlist, apart from scenes held out of turn.
 
-    Held are the scene asked for at start, new or changed pictures, each for a full
-    slot, and the scene on screen when the playlist changes, to the end of its slot."""
+    Held are the scene asked for at start, those asked for since, and new or changed
+    pictures, each for a full slot, and the scene on screen when the playlist changes,
+    to the end of its slot. The frame shows a scene as soon after it is due as it can."""
 
     def __init__(self, names, seconds_per_scene: float, start_scene: str | None = None, now: float = 0.):
         self.names, self.seconds = list(names), seconds_per_scene
-        self.held = [start_scene] if start_scene else []
-        self.until = now + seconds_per_scene  # when held[0] gives way
-        self.soon = False  # held[1] is a new picture, to show as soon as it is ready
+        self.held: list[str] = []
+        self.until = 0.  # when held[0] gives way
+        if start_scene:
+            self.show(start_scene, now)
+
+    def _slot(self, now: float) -> float:
+        """The end of a full slot from now. If the clock's own slot has little left by then, it takes that too:
+        the scene after it would come on for a moment only."""
+        end = now + self.seconds
+        left = self.seconds - end % self.seconds
+        return end + left if left < self.seconds/4 else end
 
     def at(self, now: float) -> tuple[str, str, float]:
-        """(current scene, upcoming scene, seconds until the change)."""
+        """(scene due, the one after it, seconds until the change)."""
         while self.held and now >= self.until:
             self.held.pop(0)
-            self.until, self.soon = self.until + self.seconds, False
+            self.until = self.until + self.seconds if len(self.held) > 1 else self._slot(self.until)
         if not self.held:
             current, remaining = scene_at(self.names, now, self.seconds)
             return current, scene_at(self.names, now + remaining + .001, self.seconds)[0], remaining
@@ -200,75 +257,53 @@ class Programme:
         upcoming = self.held[1] if len(self.held) > 1 else scene_at(self.names, after, self.seconds)[0]
         return self.held[0], upcoming, self.until - now
 
-    def _hold_current(self, now: float) -> None:
-        if not self.held:
-            current, _, remaining = self.at(now)
-            self.held, self.until = [current], now + remaining
-
     def replace(self, names, now: float) -> None:
         """A changed playlist. The scene on screen stays to the end of its slot, unless it was removed."""
-        self._hold_current(now)
+        current, _, remaining = self.at(now)
+        if not self.held:
+            self.held, self.until = [current], now + remaining
         held = [name for name in self.held if name in names]
         if held[:1] != self.held[:1]:
-            self.until = now + self.seconds
+            self.until = self._slot(now)
         self.held, self.names = held, list(names)
-        self.soon = self.soon and len(held) > 1
 
     def show_next(self, names, now: float) -> None:
-        """Hold these scenes next, after any already waiting."""
-        self._hold_current(now)
-        waiting = len(self.held)
+        """New pictures: show them now, or after the scenes already held. They do not end a stay."""
+        self.at(now)  # let go of what has had its time
+        if self.staying:
+            return
+        if not self.held:
+            self.until = self._slot(now)
         self.held += [name for name in names if name not in self.held]
-        self.soon = self.soon or (waiting == 1 and len(self.held) > 1)
 
     def show(self, name: str, now: float) -> None:
-        """Change to this scene as soon as it is ready, and show it for a full slot."""
-        self._hold_current(now)
-        if self.held[0] == name:  # on screen already: start its slot again
-            self.until = now + self.seconds
-            return
-        self.held = [self.held[0], name] + [other for other in self.held[1:] if other != name]
-        self._let_go(now)
-        self.soon = True
+        """This scene now, for a full slot."""
+        self.held, self.until = [name], self._slot(now)
 
     def next(self, now: float) -> str:
-        """Change to the next scene as soon as it is ready; return its name."""
+        """The scene after this one now, whatever the clock says; return its name."""
         current, upcoming, _ = self.at(now)
-        if len(self.held) < 2:  # nothing is waiting: the one after this, whatever the clock says
+        if len(self.held) < 2:  # nothing is waiting
             shown = playlist(self.names, time.localtime(now).tm_mon)
             if current in shown:
                 upcoming = shown[(shown.index(current) + 1) % len(shown)]
-        self.show(upcoming, now)
+            self.show(upcoming, now)
+        else:
+            self.held.pop(0)
+            self.until = self._slot(now)
         return upcoming
 
     def stay(self, now: float) -> None:
-        """Keep the scene on screen until told otherwise."""
-        self._hold_current(now)
-        self.until, self.soon = math.inf, False
+        """Keep the scene that is due until told otherwise."""
+        self.held, self.until = [self.at(now)[0]], math.inf
 
     @property
     def staying(self) -> bool:
-        return self.until == math.inf
+        return bool(self.held) and self.until == math.inf
 
-    def _let_go(self, now: float) -> None:
-        if self.staying:
-            self.until = now + self.seconds
-
-    def resume(self, now: float) -> None:
-        """Back to the clock's playlist: the scene on screen gives way to the one due now."""
-        self._hold_current(now)
-        due, _ = scene_at(self.names, now, self.seconds)
-        self.held = self.held[:1]
-        if due == self.held[0]:
-            self.held, self.soon = [], False
-        else:
-            self.until, self.soon = now + self.seconds, True
-            self.held.append(due)
-
-    def hurry(self, now: float, lead: float) -> None:
-        """The upcoming scene is ready: if it is a new picture, change to it within lead seconds."""
-        if self.soon:
-            self.until, self.soon = min(self.until, now + lead), False
+    def resume(self) -> None:
+        """Back to the clock's playlist."""
+        self.held = []
 
 
 # Night hours -------------------------------------------------------------
@@ -485,14 +520,18 @@ class Lighter:
 
     def __init__(self):
         self.light: Light | None = None
+        self.goal: Light | None = None  # the light the tables are being made for
         self.working: threading.Thread | None = None
 
     def settle(self, light: Light, loops: list[Loop]) -> Light:
         """The light to draw with now, on its way to the one asked for."""
+        if self.working is not None and not self.working.is_alive():
+            self.light, self.working = self.goal, None  # a step nearer, even if the light has moved on since
         missing = [key for loop in loops for key in loop.tables(light) if key not in _LUT565]
         if self.light is None or not missing:
             self.light = light
-        elif self.working is None or not self.working.is_alive():
+        elif self.working is None:
+            self.goal = light
             self.working = threading.Thread(target=lambda: [lut565(*key) for key in missing], daemon=True)
             self.working.start()
         return self.light
@@ -796,6 +835,7 @@ class Precipitation:
 class Caption:
     """A line of words near the bottom of the picture: what is being typed, and the frame's replies."""
     FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    TYPING = "› "  # starts a line that is being typed
     PLATE, INK = np.array([10, 14, 20], np.float32), np.array([245, 246, 248], np.float32)
 
     def __init__(self, height: int):
@@ -817,15 +857,38 @@ class Caption:
             self.text = ""
         return self.text
 
+    def _lines(self, room: float) -> list[str]:
+        """The words in lines that fit. Of a line being typed only the end is kept: that is where the typing is."""
+        text = self.text
+        if text.startswith(self.TYPING):
+            while len(text) > 1 and self.font.getlength(text) > room:
+                text = "…" + text[2:]
+            return [text]
+        lines = [""]
+        for word in text.split():
+            longer = f"{lines[-1]} {word}".strip()
+            if self.font.getlength(longer) <= room or not lines[-1]:
+                lines[-1] = longer
+            elif len(lines) == 3:
+                lines[-1] += " …"
+                break
+            else:
+                lines.append(word)
+        for index, line in enumerate(lines):
+            while len(line) > 1 and self.font.getlength(line) > room:
+                line = line[:-2] + "…"
+            lines[index] = line
+        return lines
+
     def _layout(self, width: int) -> tuple:
         """The size of the plate, which of its pixels are plate and which are ink, and how much ink."""
-        pad, text = self.size//2, self.text
-        while len(text) > 1 and self.font.getlength(text) > width - 2*self.margin - 4*pad:
-            text = "…" + text[2:]  # the end is where the typing happens
-        box = round(self.font.getlength(text)) + 4*pad, self.size + 2*pad
+        pad, step = self.size//2, self.size*4//3
+        lines = self._lines(width - 2*self.margin - 4*pad)
+        box = round(max(map(self.font.getlength, lines))) + 4*pad, step*(len(lines) - 1) + self.size + 2*pad
         plate, ink = Image.new("1", box), Image.new("L", box)
-        ImageDraw.Draw(plate).rounded_rectangle((0, 0, box[0] - 1, box[1] - 1), box[1]//2, fill=1)
-        ImageDraw.Draw(ink).text((2*pad, box[1]//2), text, font=self.font, fill=255, anchor="lm")
+        ImageDraw.Draw(plate).rounded_rectangle((0, 0, box[0] - 1, box[1] - 1), self.size, fill=1)
+        for index, line in enumerate(lines):
+            ImageDraw.Draw(ink).text((2*pad, pad + self.size//2 + step*index), line, font=self.font, fill=255, anchor="lm")
         ink = np.asarray(ink)
         return box, np.nonzero(np.asarray(plate)), np.nonzero(ink), ink[ink > 0, None]/np.float32(255)
 
@@ -972,7 +1035,17 @@ def read_glow(path: Path, size: tuple[int, int]) -> Image.Image | None:
         return fit(mask.convert("L"), size)
 
 
-def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_FRAMES) -> Loop:
+class Cancelled(Exception):
+    """Another scene is wanted now."""
+
+
+def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_FRAMES, wanted=lambda: True) -> Loop:
+    """Read a whole scene. Raises Cancelled between two frames once it is not wanted any more."""
+    def paced(items):
+        for item in items:
+            if not wanted():
+                raise Cancelled
+            yield item
     filmed = video.is_video(path)
     count, frames = read_frames(path, size, 1 if filmed else limit)
     first, duration = next(frames)
@@ -983,7 +1056,7 @@ def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_F
         count, pictures = clip.count, video.packed(path, size, clip)
         packed = np.empty((count, size[1], size[0]), np.uint16)
         ends = []
-        for index, picture in enumerate(pictures):
+        for index, picture in enumerate(paced(pictures)):
             packed[index] = picture
             ends.append(video_ms(index + 1, clip))
         count = len(ends)
@@ -991,7 +1064,7 @@ def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_F
     else:
         packed = np.empty((count, size[1], size[0]), np.uint16)
         packed[0], ends = fastpixels.pack(first), [duration]
-        for index, (pixels, duration) in enumerate(frames, 1):
+        for index, (pixels, duration) in enumerate(paced(frames), 1):
             packed[index] = fastpixels.pack(pixels)
             ends.append(ends[-1] + duration)
     mask = read_glow(glow_path(name, path), size)
@@ -1002,65 +1075,86 @@ def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_F
         # so balloons, birds and snow pass in front of it.
         behind = packed.reshape(count, -1)[:, stars.index]
         clear = same_colour565(behind, behind[0])
-    own_weather = clip_notes(path).get("weather") == "own" if video.is_video(path) else name in OWN_WEATHER
     return Loop(packed, ends, glow, not keeps_its_light(name, path), stars, clear,
-                None if stars is None else sky, not own_weather)
+                None if stars is None else sky, not keeps_its_weather(name, path))
 
 
 class LoopCache:
-    """Decoded loops for the scenes on screen now and next, filled in the background.
+    """Decoded loops, filled in the background one at a time: each can take 1.2 GB.
 
     Loops are kept per version of a scene's files, so a replaced picture decodes afresh."""
+    AGAIN = 30  # seconds before another try, when a decode failed for lack of time or memory
 
     def __init__(self, pictures: Pictures, size: tuple[int, int]):
         self.pictures, self.size = pictures, size
         self.loops: dict[tuple, Loop] = {}
-        self.previews: dict[tuple, Loop] = {}
-        self.loading: set[tuple] = set()
+        self.failed: list[tuple] = []  # (name, version, why) of files that cannot be shown
+        self.resting: dict[tuple, float] = {}  # when to try again
+        self.wanted: tuple | None = None
+        self.worker: threading.Thread | None = None
         self.lock = threading.Lock()
 
-    def _key(self, name: str) -> tuple:
+    def key(self, name: str) -> tuple:
         return name, self.pictures.versions.get(name)
 
-    def decoded(self, name: str) -> bool:
-        return self._key(name) in self.loops
+    def get(self, name: str) -> Loop | None:
+        """The decoded loop, if it is there."""
+        return self.loops.get(self.key(name))
 
-    def ready(self, name: str) -> Loop | None:
-        """The decoded loop, or None after starting to decode it."""
-        key = self._key(name)
-        with self.lock:
-            loop = self.loops.get(key)
-            if loop is None and key not in self.loading:
-                self.loading.add(key)
-                threading.Thread(target=self._decode, args=(key, self.pictures.library[name]), daemon=True).start()
-        return loop
-
-    def get(self, name: str) -> Loop:
-        """Something to show now: the loop, or its first frame while it decodes."""
-        loop = self.ready(name)
-        if loop is None:
-            key = self._key(name)
-            loop = self.previews.get(key)
-            if loop is None:
-                loop = self.previews[key] = decode_loop(name, self.pictures.library[name], self.size, 1)
-        return loop
-
-    def keep(self, names: set[str]) -> None:
-        keys = {self._key(name) for name in names}
-        with self.lock:
-            for cache in (self.loops, self.previews):
-                for key in set(cache) - keys:
-                    del cache[key]
-
-    def _decode(self, key: tuple, path: Path) -> None:
+    def preview(self, name: str) -> Loop:
+        """Something to show at once, when nothing is on the screen: its first frame, or black."""
         try:
-            loop = decode_loop(key[0], path, self.size)
-        except Exception as error:  # A broken drop-in file must not stop the frame.
-            print(f"Cannot decode {key[0]}: {error}", file=sys.stderr, flush=True)
-            loop = Loop(np.zeros((1, self.size[1], self.size[0]), np.uint16), [1000])
+            return decode_loop(name, self.pictures.library[name], self.size, 1)
+        except Exception as error:  # the background decode will say so too, and why
+            print(f"No preview of {name}: {error}", file=sys.stderr, flush=True)
+            return Loop(np.zeros((1, self.size[1], self.size[0]), np.uint16), [1000])
+
+    def decode(self, name: str | None) -> None:
+        """The scene to work on now, in place of any other; None to stop."""
+        key = None if name is None else self.key(name)
         with self.lock:
-            self.loops[key] = loop
-            self.loading.discard(key)
+            if key is not None and (key in self.loops or time.monotonic() < self.resting.get(key, 0)):
+                key = None
+            self.wanted = key
+            if key is not None and self.worker is None:
+                self.worker = threading.Thread(target=self._work, daemon=True)
+                self.worker.start()
+
+    def keep(self, names) -> None:
+        """Let go of every other loop."""
+        keys = {self.key(name) for name in names}
+        with self.lock:
+            for key in set(self.loops) - keys:
+                del self.loops[key]
+
+    def _work(self) -> None:
+        while True:
+            with self.lock:
+                key = self.wanted
+                if key is None or key in self.loops:
+                    self.wanted = self.worker = None
+                    return
+            try:
+                loop = decode_loop(key[0], key[1][0], self.size, wanted=lambda: self.wanted == key)
+            except Cancelled:
+                continue
+            except (MemoryError, subprocess.TimeoutExpired) as error:  # the file may be fine
+                print(f"Cannot decode {key[0]} now: {type(error).__name__}", file=sys.stderr, flush=True)
+                with self.lock:
+                    self.resting = {key: time.monotonic() + self.AGAIN}
+                    if self.wanted == key:
+                        self.wanted = None
+                continue
+            except Exception as error:  # a broken file must not stop the frame
+                with self.lock:
+                    self.failed.append((*key, error))
+                    if self.wanted == key:
+                        self.wanted = None
+                continue
+            with self.lock:
+                self.loops[key] = loop
+                if self.wanted == key:
+                    self.wanted = None
 
 
 # Display -----------------------------------------------------------------
@@ -1178,63 +1272,74 @@ class Console:
 
 class Keyboard:
     """Typing on the console the frame runs on, such as through a KVM. The letters show on the picture."""
-    PATIENCE = 20  # seconds before an unfinished line is forgotten
+    PATIENCE = 20  # seconds after the last key before an unfinished line is forgotten
 
     def __init__(self):
-        self.line, self.rest = "", b""
+        self.line, self.rest, self.touched = "", b"", 0.
         self.file = self.before = None
         try:
+            if os.tcgetpgrp(0) != os.getpgrp():
+                return  # started with & from a shell: the terminal is not ours
             self.before = termios.tcgetattr(0)
             quiet = termios.tcgetattr(0)
-            quiet[3] &= ~(termios.ICANON | termios.ECHO)  # letter by letter; Ctrl-C still ends a foreground run
+            quiet[3] &= ~(termios.ICANON | termios.ECHO)  # letter by letter
+            if os.ttyname(0).removeprefix("/dev/tty").isdigit():
+                quiet[3] &= ~termios.ISIG  # on the frame's own console Ctrl-C clears the line, not the wall
             quiet[6][termios.VMIN], quiet[6][termios.VTIME] = 0, 0
             termios.tcsetattr(0, termios.TCSANOW, quiet)
             self.file = 0
-        except termios.error:
+        except (termios.error, OSError):
             pass  # no terminal: started by a script
 
-    def wait(self, seconds: float) -> bool:
-        """Sleep, but wake for a key. Whether there is one."""
+    def wait(self, seconds: float) -> None:
+        """Sleep, but wake for a key."""
         if self.file is None:
             time.sleep(seconds)
-            return False
+            return
         try:
-            return bool(select.select([self.file], [], [], seconds)[0])
+            select.select([self.file], [], [], seconds)
         except InterruptedError:
-            return False
+            pass
 
-    def read(self) -> tuple[str | None, bool]:
-        """(a finished line or None, whether the line being typed changed)."""
-        if self.file is None:
-            return None, False
-        try:
-            data = os.read(self.file, 1024)
-        except BlockingIOError:
-            return None, False
-        except OSError:
-            data = b""
-            self.file = None  # the terminal went away
-        return self.type(data)
+    def read(self, now: float) -> tuple[list[str], bool]:
+        """(the lines finished since the last call, whether the line being typed changed)."""
+        data = b""
+        if self.file is not None:
+            try:
+                data = os.read(self.file, 1024)
+            except BlockingIOError:
+                pass
+            except OSError:
+                self.file = None  # the terminal went away
+        if data:
+            self.touched = now
+            return self.type(data)
+        if self.line and now - self.touched > self.PATIENCE:
+            self.line = ""
+            return [], True
+        return [], False
 
-    def type(self, data: bytes) -> tuple[str | None, bool]:
-        """Take in what was typed: letters, backspace, Enter, and Escape to start over."""
-        if not data:
-            return None, False
+    def type(self, data: bytes) -> tuple[list[str], bool]:
+        """Take in what was typed: letters, backspace, Enter, and Escape or Ctrl-C to start over."""
         if data[:1] == b"\x1b":  # Escape, or an arrow or function key, which has no use here
             self.rest = b""
             if len(data) == 1:
                 self.line = ""
-            return None, len(data) == 1
+            return [], len(data) == 1
         text, self.rest = self._decode(self.rest + data)
-        for index, letter in enumerate(text):
+        lines = []
+        for letter in text:
             if letter in "\r\n":
-                line, self.line = self.line.strip(), ""
-                return line, True
-            if letter in "\x7f\b":
+                if self.line.strip():
+                    lines.append(self.line.strip())
+                self.line = ""
+            elif letter in "\x7f\b":
                 self.line = self.line[:-1]
+            elif letter == "\x03":
+                self.line = ""
             elif letter.isprintable():
                 self.line = (self.line + letter)[-300:]
-        return None, True
+        return lines, True
 
     @staticmethod
     def _decode(data: bytes) -> tuple[str, bytes]:
@@ -1288,7 +1393,9 @@ class Settings:
 
 
 class Frame:
-    """The picture on the wall: puts the scenes, the light, the weather and the words together, one moment at a time."""
+    """The picture on the wall: puts the scenes, the light, the weather and the words together, one moment at a time.
+
+    What is on the wall changes to the scene that is due once that is decoded, with a crossfade."""
 
     def __init__(self, pictures: Pictures, settings: Settings, size: tuple[int, int], now: float):
         self.pictures, self.settings = pictures, settings
@@ -1299,10 +1406,15 @@ class Frame:
         self.falling = Precipitation(*size)
         self.caption = Caption(size[1])
         self.programme = Programme(pictures.library, settings.seconds_per_scene, settings.start_scene, now)
-        self.control = Control(lambda: pictures.library, pictures.folder)
-        self.shown, self.scanned = None, time.monotonic()
+        self.control = Control(lambda: pictures.library, pictures.folder,
+                               lambda name: keeps_its_weather(name, pictures.library[name]))
+        self.scanned = time.monotonic()
+        self.shown = ""                 # the scene on the wall
+        self.loop: Loop | None = None   # and its loop
+        self.old: Loop | None = None    # the loop it is fading from
+        self.changed = 0.               # when that fade began
+        self.trouble = ""               # the last failed painting told on the wall
         self.drawn = None  # what is on the screen; None when the next moment must be drawn
-        self.loop: Loop | None = None
 
     def scan(self, now: float) -> None:
         """Take in the pictures added, replaced and removed."""
@@ -1312,10 +1424,17 @@ class Frame:
             print(f"{time.strftime('%H:%M')} removed {name}", flush=True)
         for name in fresh:
             print(f"{time.strftime('%H:%M')} {'new' if name not in before else 'changed'} {name}", flush=True)
+        painted = [name for name in fresh if name in self.control.painted]
+        for name in painted:  # asked for, unlike a file that turns up: it comes on even during a stay
+            self.control.painted.discard(name)
+            self.programme.show(name, now)
+        self.programme.show_next([name for name in fresh if name not in painted], now)
+        self._follow(now)  # last: with nothing new to show, it keeps the scene on screen to the end of its slot
+
+    def _follow(self, now: float) -> None:
+        """Bring the programme in line with the pictures there are."""
         if list(self.pictures.library) != self.programme.names:
             self.programme.replace(self.pictures.library, now)
-        if fresh:
-            self.programme.show_next(fresh, now)
 
     def obey(self, now: float) -> None:
         """Do what was asked for since the last moment."""
@@ -1328,12 +1447,42 @@ class Frame:
             elif ask.kind == "stay":
                 self.programme.stay(now)
             elif ask.kind == "normal":
-                self.programme.resume(now)
+                self.programme.resume()
             if ask.kind in ("time", "normal"):
                 self.sun.ask(ask.value or "auto")
             if ask.kind in ("weather", "normal"):
                 self.asked_weather = ask.value or "live"
                 self.sky.ask(PRESETS.get(self.asked_weather))
+
+    def _choose(self, now: float, tick: float) -> tuple[str, str]:
+        """Bring on the scene that is due, if it is ready, and get the next one ready. Returns both names."""
+        cache = self.cache
+        while cache.failed:
+            name, version, why = cache.failed.pop()
+            self.pictures.reject(name, version, why)
+            self._follow(now)
+        due, after, remaining = self.programme.at(now)
+        if self.old is not None and tick - self.changed >= self.settings.crossfade:
+            self.old = None
+        ready = cache.get(due)
+        if self.loop is None:
+            self.shown, self.loop = due, ready or cache.preview(due)
+            print(f"{time.strftime('%H:%M')} {due}", flush=True)
+        elif ready is not None and ready is not self.loop and self.old is None:
+            if self.settings.crossfade:
+                self.old, self.changed = self.loop, tick
+            if due != self.shown:
+                print(f"{time.strftime('%H:%M')} {due}", flush=True)
+            self.shown, self.loop = due, ready
+        # Two loops in memory at most: the one on the wall, with either the one it fades from or the one to come.
+        if ready is None:
+            cache.keep({self.shown})
+            cache.decode(due if self.old is None else None)
+        else:
+            soon = remaining < max(PRELOAD, self.settings.crossfade) and self.old is None
+            cache.keep({due, after} if soon else {due})
+            cache.decode(after if soon else None)
+        return due, after
 
     def picture(self, now: float, tick: float) -> np.ndarray | None:
         """The picture for this moment (now by the clock, tick for motion), or None if the last one still stands."""
@@ -1341,40 +1490,32 @@ class Frame:
             self.scanned = tick
             self.scan(now)
         self.obey(now)
-        programme, cache = self.programme, self.cache
-        current, upcoming, remaining = programme.at(now)
-        if current != self.shown:
-            print(f"{time.strftime('%H:%M')} {current}", flush=True)
-            self.shown = current
-        cache.keep({current, upcoming})
-        loop = self.loop = cache.get(current)
-        # Decode the next scene shortly before its turn, and once the current one is ready, not alongside it.
-        soon = programme.soon or remaining < max(PRELOAD, self.settings.crossfade)
-        nearby = cache.ready(upcoming) if soon and cache.decoded(current) else None
-        if nearby is not None and programme.soon:
-            programme.hurry(now, self.settings.crossfade)
-            remaining = programme.at(now)[2]
-        fading = remaining < self.settings.crossfade and upcoming != current and nearby is not None
+        if self.control.trouble != self.trouble:
+            self.trouble = self.control.trouble
+            self.caption.say(self.trouble, 12, tick)
+        due, after = self._choose(now, tick)
+        loop, old = self.loop, self.old
 
         weather, moon = self.sky.weather(now), self.sky.moon(now)
         light = Light(*self.sun.light(self.settings.light(now), tick), moonshine(moon),
                       step(weather.cloud), step(weather.fog))
-        light = self.lighter.settle(light, [loop, nearby] if fading else [loop])
-        self.control.status = Status(current, upcoming, programme.soon or fading, programme.staying, self.sun.asked,
-                                     self.asked_weather, weather.describe(), not loop.weather)
+        light = self.lighter.settle(light, [loop] if old is None else [loop, old])
+        changing = due != self.shown
+        self.control.status = Status(self.shown, due if changing else after, changing, self.programme.staying,
+                                     self.sun.asked, self.asked_weather, weather.describe())
 
         flash = lightning(tick) if weather.storm else 0.
         pouring = bool(weather.rain or weather.snow) and loop.weather
         words = self.caption.showing(tick)
         # A still by day, or a loop between its frames, needs no work until something changes.
-        moving = fading or loop.twinkles(light) or pouring or bool(flash)
+        moving = old is not None or loop.twinkles(light) or pouring or bool(flash)
         moment = (loop, loop.frame_at(tick), light, words)
         if not moving and moment == self.drawn:
             return None
         self.drawn = None if moving else moment
         image = loop.lit(tick, light, moon, flash)
-        if fading:
-            image = fastpixels.blend(image, nearby.lit(tick, light, moon, flash), 1 - remaining/self.settings.crossfade)
+        if old is not None:
+            image = fastpixels.blend(old.lit(tick, light, moon, flash), image, (tick - self.changed)/self.settings.crossfade)
         if (pouring or words) and np.shares_memory(image, loop.frames):
             image = image.copy()  # the decoded frame itself: draw on a copy
         if pouring:
@@ -1390,12 +1531,23 @@ class Frame:
             return max(0, tick + 1/self.settings.fps - time.monotonic())
         return min(SLOWEST, self.loop.until_next(time.monotonic()) + .0005)
 
-    def answer(self, line: str) -> None:
+    def type(self, keyboard: Keyboard, tick: float) -> None:
+        """Show what is being typed, and answer the lines that are finished."""
+        lines, changed = keyboard.read(tick)
+        for line in lines:
+            self.answer(line, tick)
+        if keyboard.line and (changed or not self.caption.showing(tick)):
+            self.caption.say(f"{Caption.TYPING}{keyboard.line}▏", keyboard.PATIENCE, tick)
+        elif changed and not lines and self.caption.text.startswith(Caption.TYPING):
+            self.caption.say("", 0, tick)
+
+    def answer(self, line: str, tick: float) -> None:
         """Do what was typed, in the background, and show the reply."""
         def think():
             reply = self.control.say(line)
-            self.caption.say(reply, 5, time.monotonic())
-        self.caption.say(f"{line} …", 90, time.monotonic())
+            if not self.caption.text.startswith(Caption.TYPING):  # not over the next line
+                self.caption.say(reply, 3 + len(reply)/20, time.monotonic())
+        self.caption.say(f"{line} …", 90, tick)
         threading.Thread(target=think, daemon=True).start()
 
     def snapshot(self) -> Image.Image | None:
@@ -1426,21 +1578,18 @@ def run(device: str, pictures: Pictures, settings: Settings) -> None:
         if settings.remote:
             try:
                 serve(frame.control, settings.remote, first_picture, frame.snapshot)
-            except OSError as error:  # the picture matters more than the page
+            except (OSError, OverflowError) as error:  # the picture matters more than the page
                 print(f"No phone page: {error}", file=sys.stderr, flush=True)
         while running:
             if not console.visible():
                 frame.drawn = None  # the other console draws over the picture
+                frame.control.paused = True
+                frame.control.waiting()  # not to be done all at once, days later
                 time.sleep(.2)
                 continue
+            frame.control.paused = False
             tick = time.monotonic()
-            line, typed = keyboard.read()
-            if line:
-                frame.answer(line)
-            elif typed:
-                frame.caption.say(f"› {keyboard.line}▏" if keyboard.line else "", keyboard.PATIENCE, tick)
-            elif keyboard.line and not frame.caption.showing(tick):
-                keyboard.line = ""
+            frame.type(keyboard, tick)
             image = frame.picture(time.time(), tick)
             if image is not None:
                 fb.show(image)

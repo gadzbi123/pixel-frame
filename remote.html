@@ -125,7 +125,8 @@ $('ask').addEventListener('submit', event => {
 
 /* Speaking: the browser's own recognition where it has one. The keyboard's microphone always works. */
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
-let listening = null, language = localStorage.language || (navigator.language.startsWith('pl') ? 'pl-PL' : 'en-GB')
+let listening = null, language = navigator.language.startsWith('pl') ? 'pl-PL' : 'en-GB'
+try { language = localStorage.language || language } catch { /* the browser keeps nothing for this page */ }
 const offer = () => {
   const speak = Recognition && !$('text').value
   $('mic').hidden = !speak
@@ -137,7 +138,11 @@ if (Recognition) {
     $('language').setAttribute('aria-label', language === 'pl-PL' ? 'Listening for Polish. Switch to English' : 'Listening for English. Switch to Polish')
   }
   $('language').hidden = false
-  $('language').onclick = () => { localStorage.language = language = language === 'pl-PL' ? 'en-GB' : 'pl-PL'; name() }
+  $('language').onclick = () => {
+    language = language === 'pl-PL' ? 'en-GB' : 'pl-PL'
+    name()
+    try { localStorage.language = language } catch { /* then only until the page is closed */ }
+  }
   name()
   $('mic').onclick = () => {
     if (listening) return listening.stop()
@@ -150,7 +155,10 @@ if (Recognition) {
       $('reply').textContent = heard
     }
     listening.onerror = event => {
-      $('reply').textContent = event.error === 'not-allowed' ? 'The browser may not use the microphone. Tap the box and use the keyboard\'s microphone.' : 'I did not hear anything.'
+      if (event.error === 'aborted') return
+      $('reply').textContent = event.error === 'no-speech' ? 'I did not hear anything.'
+        : event.error.endsWith('not-allowed') ? 'The browser may not use the microphone. Tap the box and use the keyboard\'s microphone.'
+          : 'Speech does not work in this browser. Tap the box and use the keyboard\'s microphone.'
     }
     listening.onend = () => {
       listening = null
@@ -181,7 +189,8 @@ async function refresh() {
   }
   if (!state.scene) return
   $('scene').textContent = title(state.scene)
-  $('now').textContent = state.painting ? `Painting “${state.painting}”…`
+  $('now').textContent = state.paused ? 'Paused: another console is on the screen'
+    : state.painting ? `Painting “${state.painting}”…`
     : state.changing ? `${title(state.upcoming)} is coming up` : state.staying ? 'Staying on this one' : `Next: ${title(state.upcoming)}`
   $('moves').children[1].setAttribute('aria-pressed', state.staying)
   press('time', state.time)
@@ -212,8 +221,9 @@ async function look() {
   $('screen').replaceWith(image)
 }
 async function watch() {
-  if (!document.hidden) await Promise.all([refresh(), look()])
-  setTimeout(watch, 2500)
+  try {
+    if (!document.hidden) await Promise.all([refresh(), look()])
+  } finally { setTimeout(watch, 2500) }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
 watch()

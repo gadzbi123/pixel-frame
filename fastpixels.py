@@ -23,26 +23,35 @@ SOURCE = Path(__file__).with_name("fastpixels.c")
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home()/".cache")/"pixel-frame"
 
 
+def _build(library: Path) -> None:
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=CACHE) as folder:  # renamed into place, never half-written
+        built = Path(folder)/"fastpixels.so"
+        subprocess.run([shutil.which("cc") or shutil.which("gcc") or "cc", "-O3", "-shared", "-fPIC", "-o", built, SOURCE],
+                       check=True, capture_output=True, timeout=60)
+        with open(built, "rb") as file:
+            os.fsync(file.fileno())  # or a power cut soon after could leave it empty
+        built.replace(library)
+
+
 def compiled() -> ctypes.CDLL | None:
     try:
         code = SOURCE.read_bytes()
         library = CACHE/f"fastpixels-{hashlib.sha256(code + platform.machine().encode()).hexdigest()[:16]}.so"
         if not library.exists():
-            compiler = shutil.which("cc") or shutil.which("gcc")
-            if compiler is None:
-                return None
-            CACHE.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=CACHE) as folder:  # renamed into place, never half-written
-                built = Path(folder)/"fastpixels.so"
-                subprocess.run([compiler, "-O3", "-shared", "-fPIC", "-o", built, SOURCE],
-                               check=True, capture_output=True, timeout=60)
-                built.replace(library)
-        loaded = ctypes.CDLL(str(library))
+            _build(library)
+        try:
+            loaded = ctypes.CDLL(str(library))
+        except OSError:  # damaged: make it again
+            library.unlink()
+            _build(library)
+            loaded = ctypes.CDLL(str(library))
     except (OSError, subprocess.SubprocessError) as error:
         print(f"Drawing without the C helper: {error}", file=sys.stderr, flush=True)
         return None
     pointer, number = ctypes.c_void_p, ctypes.c_long
-    for name, kinds in (("light", [pointer]*3 + [number]*2), ("stamp", [pointer, number, number, pointer, pointer, number, pointer, pointer, number, pointer]),
+    for name, kinds in (("light", [pointer]*3 + [number]*2),
+                        ("stamp", [pointer, number, number, pointer, pointer, number, pointer, pointer, number, pointer]),
                         ("blend", [pointer]*3 + [number, ctypes.c_uint32]),
                         ("pack", [pointer]*3 + [number]*2),
                         ("pack_video", [pointer]*3 + [number]*2 + [pointer])):

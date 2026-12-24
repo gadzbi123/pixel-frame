@@ -2,6 +2,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -150,6 +151,49 @@ class VideoTests(unittest.TestCase):
             clip.write_bytes(clip.read_bytes()[:900])
             pictures.scan(), pictures.scan()
             self.assertEqual(pictures.library["pond"], paintings/"pond.webp")
+
+    def test_a_damaged_video_is_given_up_and_the_painting_shown(self):
+        # Whole on the outside, with zeros for its data: ffmpeg complains more than a pipe can hold.
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=20",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-crf", "40", str(self.folder/"whole.mp4")], check=True)
+        data = bytearray((self.folder/"whole.mp4").read_bytes())
+        start = data.index(b"mdat") + 4
+        length = int.from_bytes(data[start - 8:start - 4], "big") - 8
+        data[start:start + length] = bytes(length)
+        (self.folder/"videos").mkdir()
+        (self.folder/"videos/pond.mp4").write_bytes(data)
+        video.check(self.folder/"videos/pond.mp4")
+        pf.Image.new("RGB", SIZE, "green").save(self.folder/"pond.webp")
+        with patch.object(pf, "PICTURES", self.folder), patch("builtins.print"):
+            now = 720.*1000
+            frame = pf.Frame(pf.Pictures(self.folder), pf.Settings(start_scene="pond"), SIZE, now)
+            for _ in range(400):
+                frame.picture(now, now)
+                now += 1/8
+                time.sleep(.02)
+                if frame.pictures.library["pond"].suffix == ".webp" and frame.loop is frame.cache.get("pond"):
+                    break
+            green = rgb(frame.loop.frames[0]).mean((0, 1))
+        self.assertLess(np.abs(green - (0, 128, 0)).max(), 12)
+
+    def test_oblong_pixels_are_made_square(self):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=white:s=144x108:r=24:d=0.2",
+                        "-vf", "drawbox=0:0:144:11:black:fill,setsar=4/3", "-qp", "0", str(self.folder/"hdv.mp4")], check=True)
+        frame = rgb(pf.decode_loop("hdv", self.folder/"hdv.mp4", (192, 108)).frames[0])
+        self.assertLess(frame[4].mean(), 20)  # the band at the top is not cut off
+
+    def test_a_video_is_taken_once_ffmpeg_is_there(self):
+        make_video(self.folder/"clip.mp4")
+        with patch("shutil.which", return_value=None):
+            pictures = pf.Pictures(self.folder)
+            self.assertNotIn("clip", pictures.library)
+        pictures.scan(), pictures.scan()
+        self.assertIn("clip", pictures.library)
+
+    def test_mistakes_in_the_notes_do_no_harm(self):
+        for notes in ("[]", '{"clip": null}', '{"clip": "night"}', "{", '{"other": {}}'):
+            (self.folder/"clips.json").write_text(notes)
+            self.assertEqual(pf.clip_notes(self.folder/"clip.mp4"), {}, notes)
 
     def test_a_clip_says_if_it_is_a_night_scene_with_weather_of_its_own(self):
         make_video(self.folder/"christmas.mp4")

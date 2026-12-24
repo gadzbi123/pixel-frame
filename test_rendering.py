@@ -1,6 +1,7 @@
 import copy
 import os
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -254,96 +255,84 @@ class PlaylistTests(unittest.TestCase):
     def test_start_scene_shows_first_then_the_clock(self):
         now = time.mktime((2026, 7, 15, 12, 5, 0, 0, 0, -1))
         programme = pf.Programme(pf.SCENES, 720, "christmas", now)
-        current, upcoming, remaining = programme.at(now)
-        self.assertEqual((current, remaining), ("christmas", 720))
-        self.assertEqual(programme.at(now+721)[0], upcoming)
+        self.assertEqual(programme.at(now+1)[0], "christmas")
+        later = now + 721
+        self.assertEqual(programme.at(later), pf.Programme(pf.SCENES, 720).at(later))
 
 
 class ProgrammeTests(unittest.TestCase):
     NOW = time.mktime((2026, 7, 15, 12, 5, 0, 0, 0, -1))
 
-    def test_a_new_picture_comes_on_once_ready_for_a_full_slot(self):
-        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
-        clock, _, remaining = programme.at(self.NOW)
-        programme.show_next(["harbour"], self.NOW)
-        self.assertEqual(programme.at(self.NOW+1), (clock, "harbour", remaining-1))  # still decoding
-        programme.hurry(self.NOW+2, 3)
-        self.assertEqual(programme.at(self.NOW+2)[1:], ("harbour", 3))
-        self.assertEqual(programme.at(self.NOW+5.5)[::2], ("harbour", 719.5))
-        self.assertEqual(programme.at(self.NOW+726), pf.Programme(pf.SCENES, 720).at(self.NOW+726))
+    def setUp(self):
+        self.programme, self.clock = (pf.Programme(pf.SCENES, 720, now=self.NOW) for _ in range(2))
 
-    def test_new_pictures_wait_their_turn_behind_each_other(self):
-        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
-        programme.show_next(["harbour"], self.NOW)
-        programme.hurry(self.NOW, 3)
-        programme.show_next(["desert", "harbour"], self.NOW+60)
-        programme.hurry(self.NOW+60, 3)  # desert is decoded, but harbour has just come on
-        clock = pf.Programme(pf.SCENES, 720).at(self.NOW+1450)[0]
-        self.assertEqual([programme.at(self.NOW+t)[0] for t in (60, 722, 1400, 1450)],
-                         ["harbour", "harbour", "desert", clock])
+    def test_new_pictures_come_on_one_after_the_other_for_a_full_slot(self):
+        self.programme.show_next(["harbour"], self.NOW)
+        self.assertEqual(self.programme.at(self.NOW)[::2], ("harbour", 720))
+        self.programme.show_next(["desert", "harbour"], self.NOW+60)
+        self.assertEqual([self.programme.at(self.NOW+t)[0] for t in (60, 719, 721, 1430)], ["harbour", "harbour", "desert", "desert"])
+        self.assertEqual(self.programme.at(self.NOW+1441), self.clock.at(self.NOW+1441))
 
     def test_a_changed_playlist_keeps_the_scene_on_screen_to_the_end_of_its_slot(self):
-        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
-        current, _, remaining = programme.at(self.NOW)
+        current, _, remaining = self.programme.at(self.NOW)
         fewer = [name for name in pf.SCENES if name not in (current, "pond")] + [current]
-        programme.replace(fewer, self.NOW+1)
-        self.assertEqual(programme.at(self.NOW+1)[::2], (current, remaining-1))
+        self.programme.replace(fewer, self.NOW+1)
+        self.assertEqual(self.programme.at(self.NOW+1)[::2], (current, remaining-1))
         later = self.NOW + remaining + 1
-        self.assertEqual(programme.at(later), pf.Programme(fewer, 720).at(later))
+        self.assertEqual(self.programme.at(later), pf.Programme(fewer, 720).at(later))
 
     def test_a_removed_scene_goes_at_once(self):
-        programme = pf.Programme(pf.SCENES, 720, "christmas", self.NOW)
-        programme.replace([name for name in pf.SCENES if name != "christmas"], self.NOW+1)
-        self.assertNotEqual(programme.at(self.NOW+1)[0], "christmas")
+        self.programme.show("christmas", self.NOW)
+        self.programme.replace([name for name in pf.SCENES if name != "christmas"], self.NOW+1)
+        self.assertNotEqual(self.programme.at(self.NOW+1)[0], "christmas")
 
-    def test_a_scene_asked_for_comes_on_once_ready_for_a_full_slot(self):
-        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
-        clock, _, remaining = programme.at(self.NOW)
-        programme.show("sakura", self.NOW)
-        self.assertEqual(programme.at(self.NOW+1), (clock, "sakura", remaining-1))  # still decoding
-        programme.hurry(self.NOW+2, 3)
-        self.assertEqual(programme.at(self.NOW+5.5)[::2], ("sakura", 719.5))
-        programme.show("sakura", self.NOW+300)  # asked again: a full slot from now
-        self.assertEqual(programme.at(self.NOW+300)[::2], ("sakura", 720))
-        self.assertEqual(programme.at(self.NOW+1100), pf.Programme(pf.SCENES, 720).at(self.NOW+1100))
-
-    def test_the_last_scene_asked_for_wins(self):
-        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
+    def test_the_last_scene_asked_for_is_due_at_once_for_a_full_slot(self):
         for name in ("sakura", "winter", "christmas"):
-            programme.show(name, self.NOW)
-        self.assertEqual(programme.at(self.NOW)[1], "christmas")
+            self.programme.show(name, self.NOW)
+        self.assertEqual(self.programme.at(self.NOW)[::2], ("christmas", 720))
+        self.programme.show("christmas", self.NOW+300)  # asked again: a full slot from now
+        scene, _, remaining = self.programme.at(self.NOW+300)
+        self.assertEqual(scene, "christmas")
+        self.assertTrue(720 <= remaining <= 900, remaining)
+        self.assertEqual(self.programme.at(self.NOW+1200), self.clock.at(self.NOW+1200))
+
+    def test_no_scene_follows_for_a_moment_only(self):
+        for ask in (0, 100, 300, 419, 420, 500, 700):  # seconds since a slot began at 12:00
+            programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
+            programme.show("sakura", self.NOW - 300 + ask)
+            now, scenes = self.NOW - 300 + ask, []
+            while now < self.NOW + 3000:
+                scene, _, remaining = programme.at(now)
+                scenes.append((scene, remaining))
+                now += remaining + .001
+            self.assertGreaterEqual(min(length for _, length in scenes), 720/4 - 1, (ask, scenes))
 
     def test_next_moves_on_each_time(self):
-        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
-        seen = [programme.at(self.NOW)[0]]
+        seen = [self.programme.at(self.NOW)[0]]
         for press in range(1, 9):
             now = self.NOW + 10*press
-            self.assertEqual(programme.next(now), programme.at(now)[1])
-            programme.hurry(now, 3)
-            seen.append(programme.at(now+4)[0])
+            self.assertEqual(self.programme.next(now), self.programme.at(now)[0])
+            seen.append(self.programme.at(now+4)[0])
+            self.assertNotEqual(seen[-1], seen[-2])
         self.assertEqual(set(seen), set(pf.playlist(pf.SCENES, 7)))  # every scene of the month
 
     def test_staying_lasts_until_something_else_is_asked_for(self):
-        for leave in (lambda p, now: p.next(now), lambda p, now: p.show("sakura", now), lambda p, now: p.resume(now)):
+        for leave in (lambda p, now: p.next(now), lambda p, now: p.show("sakura", now), lambda p, now: p.resume()):
             programme = pf.Programme(pf.SCENES, 720, "winter", self.NOW)
             programme.stay(self.NOW+5)
             week = self.NOW + 7*86400
+            programme.show_next(["harbour"], week)  # a file that turns up is not a request
             self.assertEqual(programme.at(week)[0], "winter")
             self.assertTrue(programme.staying)
             leave(programme, week)
             self.assertFalse(programme.staying)
-            programme.hurry(week, 3)
             self.assertNotEqual(programme.at(week+4)[0], "winter")
-            self.assertLess(programme.at(week+4)[2], 721)
+            self.assertLess(programme.at(week+4)[2], 721*1.25)
 
     def test_resuming_leads_back_to_the_clock(self):
-        programme, clock = pf.Programme(pf.SCENES, 720, "winter", self.NOW), pf.Programme(pf.SCENES, 720)
-        programme.resume(self.NOW+20)
-        programme.hurry(self.NOW+20, 3)
-        self.assertEqual(programme.at(self.NOW+24)[0], clock.at(self.NOW+24)[0])
-        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
-        programme.resume(self.NOW)
-        self.assertEqual(programme.at(self.NOW), clock.at(self.NOW))
+        self.programme.show("winter", self.NOW)
+        self.programme.resume()
+        self.assertEqual(self.programme.at(self.NOW+20), self.clock.at(self.NOW+20))
 
 
 class SunTests(unittest.TestCase):
@@ -373,29 +362,54 @@ class LighterTests(unittest.TestCase):
         self.assertEqual(lighter.settle(second, [loop]), second)
         self.assertTrue(all(key in pf._LUT565 for key in loop.tables(second)))
 
+    def test_light_that_moves_faster_than_the_tables_are_made_still_moves(self):
+        loop, lighter, shown = pf.Loop(np.zeros((1, 2, 2), np.uint16), [1000]), pf.Lighter(), set()
+        for tick in range(40):
+            shown.add(lighter.settle(pf.Light(-tick/8, False, .65, .15), [loop]))
+            if lighter.working and tick % 4 == 3:
+                lighter.working.join(10)
+        self.assertGreater(len(shown), 8)
+
 
 class KeyboardTests(unittest.TestCase):
     def keyboard(self):
         keyboard = pf.Keyboard.__new__(pf.Keyboard)
-        keyboard.line, keyboard.rest = "", b""
+        keyboard.line, keyboard.rest, keyboard.file, keyboard.touched = "", b"", None, 0
         return keyboard
 
     def test_a_line_is_typed_letter_by_letter(self):
         keyboard = self.keyboard()
         for byte in "pokaż łąkęę".encode():
-            self.assertIsNone(keyboard.type(bytes([byte]))[0])
+            self.assertEqual(keyboard.type(bytes([byte]))[0], [])
         keyboard.type(b"\x7f")
         self.assertEqual(keyboard.line, "pokaż łąkę")
-        self.assertEqual(keyboard.type(b"\r"), ("pokaż łąkę", True))
+        self.assertEqual(keyboard.type(b"\r"), (["pokaż łąkę"], True))
         self.assertEqual(keyboard.line, "")
 
-    def test_escape_clears_and_arrows_do_nothing(self):
+    def test_pasted_lines_all_count(self):
         keyboard = self.keyboard()
-        keyboard.type(b"rain")
-        self.assertEqual(keyboard.type(b"\x1b[A"), (None, False))
-        self.assertEqual(keyboard.line, "rain")
-        keyboard.type(b"\x1b")
-        self.assertEqual(keyboard.line, "")
+        self.assertEqual(keyboard.type(b"snow\n\nsunset\nharb"), (["snow", "sunset"], True))
+        self.assertEqual(keyboard.line, "harb")
+
+    def test_escape_and_ctrl_c_clear_and_arrows_do_nothing(self):
+        keyboard = self.keyboard()
+        for clear in (b"\x1b", b"\x03"):
+            keyboard.type(b"rain")
+            self.assertEqual(keyboard.type(b"\x1b[A"), ([], False))
+            self.assertEqual(keyboard.line, "rain")
+            keyboard.type(clear)
+            self.assertEqual(keyboard.line, "")
+
+    def test_an_unfinished_line_is_forgotten_some_time_after_the_last_key(self):
+        keyboard = self.keyboard()
+        keyboard.type(b"show the")
+        keyboard.touched = 100
+        self.assertEqual((keyboard.read(119), keyboard.line), (([], False), "show the"))
+        self.assertEqual((keyboard.read(121), keyboard.line), (([], True), ""))
+
+    def test_a_job_in_the_background_leaves_the_terminal_alone(self):
+        with patch("os.tcgetpgrp", return_value=-1), patch("termios.tcsetattr", side_effect=AssertionError):
+            self.assertIsNone(pf.Keyboard().file)
 
 
 class CaptionTests(unittest.TestCase):
@@ -403,64 +417,166 @@ class CaptionTests(unittest.TestCase):
         caption = pf.Caption(1080)
         caption.say("Harbour coming up.", 5, 100)
         self.assertEqual((caption.showing(104.9), caption.showing(105)), ("Harbour coming up.", ""))
-        for words in ("Zażółć", "a very long request " * 20):
+        caption.text = "Harbour coming up."
+        self.assertEqual(caption._lines(300), ["Harbour coming", "up."])
+        caption.text = pf.Caption.TYPING + "a very long request, " * 20 + "please"
+        self.assertTrue(caption._lines(800)[0].endswith("request, please"))
+        for words in ("Zażółć", pf.Caption.TYPING + "a very long request " * 20, "a very long reply " * 40):
             image = np.full((1080, 1920), 0x8410, np.uint16)
             caption.say(words, 5, 200)
             caption.draw(image)
             rows, columns = np.nonzero(image != 0x8410)
-            self.assertGreater(rows.min(), 900)
+            self.assertGreater(rows.min(), 820)
             self.assertGreater(columns.min(), 50)
             self.assertLess(columns.max(), 1870)
 
 
-class FakeFrame(unittest.TestCase):
-    """The whole frame without a display."""
+class WholeFrameTests(unittest.TestCase):
+    """The whole frame without a display. Its clock runs as fast as the test does."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        folder = Path(folder.name)
+        self.folder = Path(folder.name)
         for name, colour in (("harbour", (200, 60, 40)), ("lagoon", (40, 160, 200)), ("mesa", (180, 120, 60))):
-            Image.new("RGB", (64, 36), colour).save(folder/f"{name}.png")
+            Image.new("RGB", (64, 36), colour).save(self.folder/f"{name}.png")
         patch.object(pf, "SCENES", ()).start()
+        patch("builtins.print").start()
         self.addCleanup(patch.stopall)
         self.now = 720.*1000 + 10
-        self.frame = pf.Frame(pf.Pictures(folder), pf.Settings(), (64, 36), self.now)
+        self.frame = pf.Frame(pf.Pictures(self.folder), pf.Settings(), (64, 36), self.now)
+        self.frame.scanned = self.now
+        self.play(5)
 
-    def play(self, seconds):
+    def play(self, seconds, step=1/8):
         """Let time pass, giving the background threads theirs; return the pictures drawn."""
         drawn = []
-        for _ in range(round(seconds*8)):
-            self.now += 1/8
+        for _ in range(round(seconds/step)):
+            self.now += step
             image = self.frame.picture(self.now, self.now)
             if image is not None:
                 drawn.append(image)
             time.sleep(.002)
         return drawn
 
+    def other(self):
+        return next(name for name in self.frame.pictures.library if name != self.frame.shown)
+
+    @property
+    def status(self):
+        return self.frame.control.status
+
     def test_a_still_by_day_is_drawn_once(self):
-        self.assertLessEqual(len(self.play(20)), 2)  # its preview, then the decoded picture
+        self.assertEqual(len(self.play(20)), 0)
 
     def test_showing_a_scene_that_was_asked_for(self):
-        self.play(1)
-        name = next(name for name in self.frame.pictures.library if name != self.frame.shown)
+        name = self.other()
         self.frame.control.say(f"show the {name} at night in the rain")
         self.play(12)
-        status = self.frame.control.status
-        self.assertEqual((status.scene, status.time, status.weather), (name, "night", "rain"))
-        self.assertIn("rain 7", status.sky)
+        self.assertEqual((self.status.scene, self.status.time, self.status.weather), (name, "night", "rain"))
+        self.assertIn("rain 70%", self.status.sky)
         decoded = self.frame.loop.frames.copy()
         self.assertGreater(len(self.play(2)), 14)  # rain keeps it moving
         np.testing.assert_array_equal(self.frame.loop.frames, decoded)  # and never marks the decoded picture
 
         self.frame.control.say("back to normal")
-        self.play(12)
-        status = self.frame.control.status
-        self.assertEqual((status.time, status.weather, status.sky), ("auto", "live", "clear"))
-        self.assertEqual(status.scene, pf.scene_at(self.frame.pictures.library, self.now, 720)[0])
+        self.play(20)
+        self.assertEqual((self.status.time, self.status.weather, self.status.sky), ("auto", "live", "clear"))
+        self.assertEqual(self.status.scene, pf.scene_at(self.frame.pictures.library, self.now, 720)[0])
+
+    def test_the_old_picture_stays_until_the_new_one_is_ready_and_then_melts_into_it(self):
+        first, name, go = self.frame.shown, self.other(), threading.Event()
+        decode = pf.decode_loop
+
+        def slow(*arguments, **options):
+            go.wait(10)
+            return decode(*arguments, **options)
+        with patch.object(pf, "decode_loop", slow):
+            self.frame.control.say(f"show the {name}")
+            self.play(700, 4)
+            self.assertEqual((self.status.scene, self.status.upcoming, self.status.changing), (first, name, True))
+            go.set()
+            time.sleep(.3)
+            fade = self.play(2.9)
+        self.assertEqual(self.status.scene, name)
+        shades = [int(image[0, 0] >> 11) for image in fade]
+        self.assertGreater(len(set(shades)), 3)
+        self.assertIn(shades, (sorted(shades), sorted(shades)[::-1]))  # no jump back
+
+    def test_the_last_request_wins_and_only_one_scene_is_decoded_at_a_time(self):
+        running, most, decode = [0], [0], pf.decode_loop
+
+        def counted(*arguments, **options):
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+            time.sleep(.05)
+            try:
+                return decode(*arguments, **options)
+            finally:
+                running[0] -= 1
+        first = self.frame.shown
+        with patch.object(pf, "decode_loop", counted):
+            for name in ("lagoon", "mesa", "harbour")*3 + (first,):
+                self.frame.control.say(name)
+                self.play(.25)
+            self.play(15)
+        self.assertEqual((self.status.scene, self.status.changing, most[0]), (first, False, 1))
+        self.assertEqual(len(self.frame.cache.loops), 1)
+
+    def test_showing_a_scene_and_staying_on_it(self):
+        name = self.other()
+        self.frame.control.say(f"stay on the {name}")
+        self.play(3000, 5)
+        self.assertEqual((self.status.scene, self.status.staying), (name, True))
+
+    def test_a_picture_that_cannot_be_shown_never_reaches_the_wall(self):
+        before = self.frame.shown
+        Image.effect_noise((640, 360), 90).convert("RGB").save(self.folder/"torn.jpg")
+        whole = (self.folder/"torn.jpg").read_bytes()
+        (self.folder/"torn.jpg").write_bytes(whole[:len(whole)//2])  # its header is fine
+        self.play(9)
+        time.sleep(.3)
+        self.play(3)
+        time.sleep(.3)
+        self.play(1)
+        self.assertNotIn("torn", self.frame.pictures.library)
+        self.assertNotIn("torn", self.frame.programme.names)
+        self.assertEqual(self.status.scene, before)
+        self.play(20)
+        self.assertNotIn("torn", self.frame.pictures.library)
+
+    def test_a_scene_broken_from_the_start_is_left_out(self):
+        for name in ("harbour", "lagoon", "mesa"):
+            if name != "mesa":
+                (self.folder/f"{name}.png").unlink()
+        Image.effect_noise((640, 360), 90).convert("RGB").save(self.folder/"torn.jpg")
+        whole = (self.folder/"torn.jpg").read_bytes()
+        (self.folder/"torn.jpg").write_bytes(whole[:len(whole)//2])
+        self.frame = pf.Frame(pf.Pictures(self.folder), pf.Settings(start_scene="torn"), (64, 36), self.now)
+        self.frame.scanned = self.now
+        self.play(8)
+        self.assertEqual((self.status.scene, list(self.frame.pictures.library)), ("mesa", ["mesa"]))
+
+    def test_a_painting_comes_on_during_a_stay_but_a_dropped_in_file_does_not(self):
+        self.frame.control.say("stay")
+        first = self.frame.shown
+        Image.new("RGB", (64, 36), "navy").save(self.folder/"kite.png")
+        self.play(20)
+        self.assertEqual(self.status.scene, first)
+        self.frame.control.painted.add("fjord")
+        Image.new("RGB", (64, 36), "teal").save(self.folder/"fjord.png")
+        self.play(20)
+        self.assertEqual(self.status.scene, "fjord")
+
+    def test_a_picture_dropped_in_fades_in_within_seconds(self):
+        Image.new("RGB", (64, 36), "navy").save(self.folder/"kite.png")
+        self.play(11)
+        time.sleep(.3)
+        self.play(4)
+        self.assertEqual((self.status.scene, self.status.changing), ("kite", False))
+        self.assertGreater(self.frame.programme.at(self.now)[2], 700)
 
     def test_words_leave_the_decoded_picture_alone(self):
-        self.play(1)
         decoded = self.frame.loop.frames.copy()
         self.frame.caption.say("hello", 1, self.now)
         words = self.play(.5)[-1]
@@ -469,25 +585,10 @@ class FakeFrame(unittest.TestCase):
         np.testing.assert_array_equal(self.play(2)[-1], decoded[0])
 
     def test_the_next_scene_is_decoded_shortly_before_its_turn(self):
-        self.play(2)
         self.assertEqual(len(self.frame.cache.loops), 1)
-        self.now += 720 - 60
+        self.now += self.frame.programme.at(self.now)[2] - 60
         self.play(2)
         self.assertEqual(len(self.frame.cache.loops), 2)
-
-
-
-class FrameTests(unittest.TestCase):
-    def test_screen_view_honours_stride_and_offsets(self):
-        buffer = bytearray(8*3)
-        view = pf.screen_view(buffer, 2, 2, 8, 1, 1)
-        view[:] = [[1, 2], [3, 4]]
-        rows = np.frombuffer(bytes(buffer), "<u2").reshape(3, 4)
-        np.testing.assert_array_equal(rows, [[0, 0, 0, 0], [0, 1, 2, 0], [0, 3, 4, 0]])
-
-    def test_fit_covers_the_screen(self):
-        for size in ((100, 100), (4000, 1000), (40, 30)):
-            self.assertEqual(pf.fit(Image.new("RGB", size), (192, 108)).size, (192, 108))
 
 
 def tiny_animation(path, colors=((200, 40, 40), (40, 200, 40), (40, 40, 200)), durations=(50, 100, 150)):
@@ -557,10 +658,23 @@ class DropInTests(unittest.TestCase):
             save_png(folder/"harbour.png", (200, 0, 0))
             pictures = pf.Pictures(folder)
             cache = pf.LoopCache(pictures, (64, 36))
-            self.assertEqual(unpack(int(cache.get("harbour").frames[0, 0, 0])), (198, 0, 0))
+
+            def corner():
+                cache.decode("harbour")
+                if cache.worker:
+                    cache.worker.join(10)
+                return unpack(int(cache.get("harbour").frames[0, 0, 0]))
+            self.assertEqual(corner(), (198, 0, 0))
             save_png(folder/"harbour.png", (0, 0, 200), when=2)
             pictures.scan(), pictures.scan()
-            self.assertEqual(unpack(int(cache.get("harbour").frames[0, 0, 0])), (0, 0, 198))
+            self.assertIsNone(cache.get("harbour"))
+            self.assertEqual(corner(), (0, 0, 198))
+
+    def test_a_name_that_cannot_be_printed_is_left_out(self):
+        with tempfile.TemporaryDirectory() as folder:
+            Image.new("RGB", (64, 36)).save(Path(folder)/"plain.png")
+            os.rename(Path(folder)/"plain.png", os.fsencode(folder) + b"/\xb6nieg.png")
+            self.assertEqual(list(pf.Pictures(Path(folder)).library), list(pf.SCENES))
 
     def test_gif_export_round_trip(self):
         with tempfile.TemporaryDirectory() as folder:
