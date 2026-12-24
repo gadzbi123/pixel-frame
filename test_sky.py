@@ -89,6 +89,19 @@ class WeatherTests(unittest.TestCase):
         feed.current = sky.Weather()
         self.assertGreater(sky_.weather(2).rain, 0)  # later reports still come on gradually
 
+    def test_weather_that_was_asked_for_comes_on_quickly_and_leaves_again(self):
+        sky_ = sky.Sky(weather=sky.Weather())
+        sky_.weather(0)
+        sky_.ask(sky.PRESETS["snow"])
+        self.assertLess(sky_.weather(.1).snow, .1)
+        for tick in range(1, 24*30):
+            shown = sky_.weather(.1 + tick/24)
+        self.assertEqual(shown, sky.PRESETS["snow"])
+        sky_.ask(None)
+        for tick in range(1, 24*30):
+            shown = sky_.weather(31 + tick/24)
+        self.assertEqual(shown, sky.Weather())
+
     def test_without_a_place_there_is_no_moon_and_no_feed(self):
         sky_ = sky.Sky()
         self.assertIsNone(sky_.moon(0))

@@ -3,3 +3,7 @@ __pycache__/
 *.ppm
 scenes-preview.png
 .venv-animation/
+# Footage is licensed for use, not for passing on. clips.json says where it came from.
+pictures/videos/*
+!pictures/videos/clips.json
+!pictures/videos/*-glow.png

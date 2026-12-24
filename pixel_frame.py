@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Painted, animated landscapes for a Linux framebuffer picture frame.
+"""Living landscapes, filmed or painted, for a Linux framebuffer picture frame.
 
 Show the playlist on the display (the systemd service runs this at boot):
     python3 pixel_frame.py
@@ -15,12 +15,15 @@ import argparse
 import bisect
 import datetime as dt
 import fcntl
+import json
 import math
 import mmap
 import os
+import select
 import signal
 import struct
 import sys
+import termios
 import threading
 import time
 from dataclasses import dataclass
@@ -28,12 +31,17 @@ from pathlib import Path
 from typing import NamedTuple
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
+import fastpixels
+import video
+from control import Control, Status, serve
 from sky import PRESETS, Moon, Sky, Weather
 
 ROOT = Path(__file__).resolve().parent
 PICTURES = ROOT / "pictures"  # every scene the frame shows, with its glow mask
+VIDEOS = "videos"  # folder inside it: a video there is shown instead of the painting of the same name
+CLIPS = "clips.json"  # in that folder: where each video came from, and whether it is a night scene
 SCENES = ("woodland", "meadow", "pond", "autumn", "winter",
           "christmas", "tornado", "tsunami", "balloons", "sakura")
 # Months in which a scene joins the playlist. Unlisted scenes play all year.
@@ -44,10 +52,12 @@ SEASONS = {"sakura": {3, 4, 5}, "autumn": {9, 10, 11},
 PAINTED_AT_NIGHT = {"christmas"}
 # Scenes with weather of their own, or half under water: they keep it whatever the sky outside does.
 OWN_WEATHER = {"winter", "christmas", "tornado", "tsunami", "reef"}
-MEDIA = {".webp", ".gif", ".png", ".jpg", ".jpeg"}
+MEDIA = {".webp", ".gif", ".png", ".jpg", ".jpeg"} | video.SUFFIXES
 SCREEN = (1920, 1080)
 SECONDS_PER_SCENE = 720
 MAX_FRAMES = 480  # Longer drop-in animations are sampled to bound memory.
+PRELOAD = 90  # seconds before a change to start decoding the next scene: two loops fill 2.5 GB
+SLOWEST = 1/8  # seconds between looks at the clock, the commands and the weather
 SCAN_SECONDS = 5  # how often the running frame looks for pictures added, replaced or removed
 
 FBIOGET_VSCREENINFO, FBIOBLANK, FB_BLANK_UNBLANK = 0x4600, 0x4611, 0
@@ -79,27 +89,38 @@ class Pictures:
         self._checked: dict[Path, tuple] = {}  # (stamp, opens) per file, so each version is opened once
         self.scan(settled=True)
 
+    def _candidates(self) -> dict[str, list[Path]]:
+        """Every scene's files, in playlist order, the one to prefer first."""
+        found = {name: [path for path in (PICTURES/VIDEOS/f"{name}.mp4", PICTURES/f"{name}.webp") if path.exists()]
+                 for name in SCENES}
+        dropped: dict[str, list[Path]] = {}
+        for folder in (self.folder/VIDEOS, self.folder):
+            for path in sorted(folder.iterdir()) if folder.is_dir() else ():
+                if (path.suffix.lower() in MEDIA and not path.stem.endswith("-glow")
+                        and not path.name.startswith(".") and path.stem not in found):
+                    dropped.setdefault(path.stem, []).append(path)
+        return found | dict(sorted(dropped.items()))
+
     def scan(self, settled: bool = False) -> list[str]:
         """Look again; return the scenes added or changed since the last scan, in playlist order.
 
         Unless settled, a file must stay the same between two scans before it is taken,
-        so a picture still being copied in is not shown half-written."""
-        found = {name: PICTURES / f"{name}.webp" for name in SCENES}
-        if self.folder.is_dir():
-            for path in sorted(self.folder.iterdir()):
-                if path.suffix.lower() in MEDIA and not path.stem.endswith("-glow") and not path.name.startswith("."):
-                    found.setdefault(path.stem, path)
+        so a picture still being copied in is not shown half-written. Until then the
+        scene keeps the file it had. A video that does not open leaves its painting on."""
         seen, library, versions = {}, {}, {}
-        for name, path in found.items():
-            glow = glow_path(name, path)
-            version = seen[name] = (path, stamp(path), stamp(glow))
-            if version[1] is None:
-                continue
-            if settled or self._seen.get(name) == version:
-                if self._opens(path, version[1]) and (version[2] is None or self._opens(glow, version[2])):
-                    library[name], versions[name] = path, version
-            elif self.library.get(name) == path:
-                library[name], versions[name] = path, self.versions[name]  # keep showing it while it changes
+        for name, paths in self._candidates().items():
+            seen |= {path: (path, stamp(path), stamp(glow_path(name, path))) for path in paths}
+            for path in paths:
+                glow, version = glow_path(name, path), seen[path]
+                if version[1] is None:
+                    continue
+                if settled or self._seen.get(path) == version:
+                    if self._opens(path, version[1]) and (version[2] is None or self._opens(glow, version[2])):
+                        library[name], versions[name] = path, version
+                        break
+                elif name in self.library and stamp(self.library[name]) is not None:
+                    library[name], versions[name] = self.library[name], self.versions[name]
+                    break
         fresh = [name for name in library if versions[name] != self.versions.get(name)]
         self.library, self.versions, self._seen = library, versions, seen
         return fresh
@@ -108,8 +129,11 @@ class Pictures:
         checked = self._checked.get(path)
         if checked is None or checked[0] != version:
             try:
-                with Image.open(path) as media:
-                    media.verify()
+                if video.is_video(path):
+                    video.check(path)
+                else:
+                    with Image.open(path) as media:
+                        media.verify()
                 checked = version, True
             except Exception as error:
                 print(f"Skipping {path.name}: {error}", file=sys.stderr, flush=True)
@@ -121,6 +145,21 @@ class Pictures:
 def glow_path(name: str, path: Path) -> Path:
     """Optional mask of windows and lamps that stay lit at night."""
     return path.with_name(f"{name}-glow.png")
+
+
+def clip_notes(path: Path) -> dict:
+    """What clips.json says about a video; nothing for any other picture."""
+    if video.is_video(path):
+        try:
+            return json.loads(path.with_name(CLIPS).read_text())[path.stem]
+        except (OSError, ValueError, KeyError):
+            pass
+    return {}
+
+
+def keeps_its_light(name: str, path: Path) -> bool:
+    """Whether a picture is a night scene already, to show as it is after dark."""
+    return bool(clip_notes(path).get("night")) if video.is_video(path) else name in PAINTED_AT_NIGHT
 
 
 def playlist(names, month: int) -> list[str]:
@@ -157,7 +196,8 @@ class Programme:
         if not self.held:
             current, remaining = scene_at(self.names, now, self.seconds)
             return current, scene_at(self.names, now + remaining + .001, self.seconds)[0], remaining
-        upcoming = self.held[1] if len(self.held) > 1 else scene_at(self.names, self.until + .001, self.seconds)[0]
+        after = now + self.seconds if self.staying else self.until + .001
+        upcoming = self.held[1] if len(self.held) > 1 else scene_at(self.names, after, self.seconds)[0]
         return self.held[0], upcoming, self.until - now
 
     def _hold_current(self, now: float) -> None:
@@ -180,6 +220,50 @@ class Programme:
         waiting = len(self.held)
         self.held += [name for name in names if name not in self.held]
         self.soon = self.soon or (waiting == 1 and len(self.held) > 1)
+
+    def show(self, name: str, now: float) -> None:
+        """Change to this scene as soon as it is ready, and show it for a full slot."""
+        self._hold_current(now)
+        if self.held[0] == name:  # on screen already: start its slot again
+            self.until = now + self.seconds
+            return
+        self.held = [self.held[0], name] + [other for other in self.held[1:] if other != name]
+        self._let_go(now)
+        self.soon = True
+
+    def next(self, now: float) -> str:
+        """Change to the next scene as soon as it is ready; return its name."""
+        current, upcoming, _ = self.at(now)
+        if len(self.held) < 2:  # nothing is waiting: the one after this, whatever the clock says
+            shown = playlist(self.names, time.localtime(now).tm_mon)
+            if current in shown:
+                upcoming = shown[(shown.index(current) + 1) % len(shown)]
+        self.show(upcoming, now)
+        return upcoming
+
+    def stay(self, now: float) -> None:
+        """Keep the scene on screen until told otherwise."""
+        self._hold_current(now)
+        self.until, self.soon = math.inf, False
+
+    @property
+    def staying(self) -> bool:
+        return self.until == math.inf
+
+    def _let_go(self, now: float) -> None:
+        if self.staying:
+            self.until = now + self.seconds
+
+    def resume(self, now: float) -> None:
+        """Back to the clock's playlist: the scene on screen gives way to the one due now."""
+        self._hold_current(now)
+        due, _ = scene_at(self.names, now, self.seconds)
+        self.held = self.held[:1]
+        if due == self.held[0]:
+            self.held, self.soon = [], False
+        else:
+            self.until, self.soon = now + self.seconds, True
+            self.held.append(due)
 
     def hurry(self, now: float, lead: float) -> None:
         """The upcoming scene is ready: if it is a new picture, change to it within lead seconds."""
@@ -214,6 +298,33 @@ def clock_minutes(text: str) -> int:
     if not (0 <= int(hours) < 24 and 0 <= int(minutes) < 60):
         raise ValueError(f"not a time of day: {text}")
     return int(hours)*60 + int(minutes)
+
+
+class Sun:
+    """Where the sun stands on screen. Asked for another time of day, it moves there in seconds, not at once."""
+    # Elevation and whether it is rising, for each time of day that can be asked for.
+    TIMES = {"day": (12., False), "night": (-12., False), "sunset": (1., False), "sunrise": (1., True)}
+    SPEED = 4.  # degrees a second
+
+    def __init__(self):
+        self.asked, self.moving = "auto", False
+        self.elevation: float | None = None
+        self.updated = 0.
+
+    def ask(self, time_of_day: str) -> None:
+        if time_of_day != self.asked:
+            self.asked, self.moving = time_of_day, True
+
+    def light(self, clock: tuple[float, bool], seconds: float) -> tuple[float, bool]:
+        """The light now, given what the clock says."""
+        goal, rising = self.TIMES.get(self.asked, clock)
+        reach = self.SPEED*max(0, seconds - self.updated)
+        self.updated = seconds
+        if self.moving and self.elevation is not None and abs(goal - self.elevation) > reach:
+            self.elevation += math.copysign(reach, goal - self.elevation)
+            return round(self.elevation*2)/2, rising
+        self.elevation, self.moving = goal, False
+        return goal, rising
 
 
 # Lighting ----------------------------------------------------------------
@@ -347,6 +458,7 @@ _RGB8 = np.stack([_R5, _G6, _B5], axis=1)*(255/_LEVELS)  # every RGB565 colour, 
 # Each cell of a 2x2 pattern rounds a little differently, which averages them out.
 DITHER = (-.375, .125, .375, -.125)  # by cell: row*2 + column
 _LUT565: dict[tuple, np.ndarray] = {}
+_LUT565_LOCK = threading.Lock()
 
 
 def lut565(light: tuple, glow: bool = False, moonlit: bool = True) -> np.ndarray:
@@ -354,15 +466,36 @@ def lut565(light: tuple, glow: bool = False, moonlit: bool = True) -> np.ndarray
     key = (Light(*light), glow, moonlit)
     tables = _LUT565.get(key)
     if tables is None:
-        if len(_LUT565) > 32:
-            _LUT565.clear()
         levels = np.clip(relight(_RGB8, light, glow, moonlit), 0, 255)*(_LEVELS/255)
         tables = np.empty((4, 65536), np.uint16)
         for cell, offset in enumerate(DITHER):
             r, g, b = np.clip(np.floor(levels + .5 + offset), 0, _LEVELS).astype(np.uint16).T
             tables[cell] = r << 11 | g << 5 | b
-        _LUT565[key] = tables
+        with _LUT565_LOCK:  # the lighter below fills them in the background
+            while len(_LUT565) >= 48:
+                _LUT565.pop(next(iter(_LUT565)))  # the oldest
+            _LUT565[key] = tables
     return tables
+
+
+class Lighter:
+    """Makes lookup tables in the background: a set takes longer than a frame of video lasts.
+
+    While the light moves, the picture keeps the last light whose tables are ready."""
+
+    def __init__(self):
+        self.light: Light | None = None
+        self.working: threading.Thread | None = None
+
+    def settle(self, light: Light, loops: list[Loop]) -> Light:
+        """The light to draw with now, on its way to the one asked for."""
+        missing = [key for loop in loops for key in loop.tables(light) if key not in _LUT565]
+        if self.light is None or not missing:
+            self.light = light
+        elif self.working is None or not self.working.is_alive():
+            self.working = threading.Thread(target=lambda: [lut565(*key) for key in missing], daemon=True)
+            self.working.start()
+        return self.light
 
 
 def brighter565(pixels: np.ndarray, colours: np.ndarray) -> np.ndarray:
@@ -471,14 +604,6 @@ def find_stars(rgb: np.ndarray, clear: np.ndarray | None = None) -> Stars | None
     return Stars(index, level, pace, offset)
 
 
-def bayer(size: int) -> np.ndarray:
-    """Ordered-dither thresholds 0..size*size-1."""
-    matrix = np.zeros((1, 1), np.uint16)
-    while matrix.shape[0] < size:
-        matrix = np.block([[4*matrix, 4*matrix+2], [4*matrix+3, 4*matrix+1]])
-    return matrix
-
-
 _TILES: dict[tuple, np.ndarray] = {}
 
 
@@ -486,20 +611,8 @@ def tiled(size: int, shape: tuple[int, int]) -> np.ndarray:
     key = (size, shape)
     if key not in _TILES:
         height, width = shape
-        _TILES[key] = np.tile(bayer(size), (height//size+1, width//size+1))[:height, :width]
+        _TILES[key] = np.tile(fastpixels.bayer(size), (height//size+1, width//size+1))[:height, :width]
     return _TILES[key]
-
-
-def pack565(rgb: np.ndarray) -> np.ndarray:
-    packed = (rgb[..., 0] >> 3).astype(np.uint16) << 11
-    packed |= (rgb[..., 1] >> 2).astype(np.uint16) << 5
-    packed |= rgb[..., 2] >> 3
-    return packed
-
-
-def dissolve(current: np.ndarray, upcoming: np.ndarray, amount: float) -> np.ndarray:
-    """Crossfade by ordered dithering: cheap on RGB565 and smooth at a distance."""
-    return np.where(tiled(8, current.shape) < round(amount*64), upcoming, current)
 
 
 # The moon and the weather --------------------------------------------------
@@ -631,28 +744,19 @@ class Precipitation:
         self.sway = rng.uniform(0, 2*math.pi, self.COUNT)
         self.flake = rng.choice([2, 2, 3, 3, 4, 5], self.COUNT)
 
-    def draw(self, image: np.ndarray, seconds: float, weather: Weather, light: Light) -> np.ndarray:
-        """A copy of the picture with the rain and snow of a moment drawn in."""
-        image = image.copy()
-        flat = image.reshape(-1)
+    def draw(self, image: np.ndarray, seconds: float, weather: Weather, light: Light) -> None:
+        """Draw the rain and snow of a moment into the picture."""
         if weather.rain:
-            self._rain(flat, seconds, weather, light)
+            self._rain(image, seconds, weather, light)
         if weather.snow:
-            self._snow(flat, seconds, weather, light)
-        return image
+            self._snow(image, seconds, weather, light)
 
     @staticmethod
     def _colour(painted: np.ndarray, light: Light) -> np.ndarray:
         """Drops lit like the picture, but brighter after dark: they catch every light there is."""
         return np.clip(relight(painted, light)*(1 + .7*night_amount(light.elevation)), 0, 255)
 
-    def _mix(self, flat: np.ndarray, rows: np.ndarray, columns: np.ndarray, table: np.ndarray) -> None:
-        width, height = self.size
-        inside = (rows >= 0) & (rows < height) & (columns >= 0) & (columns < width)
-        index = rows[inside]*width + columns[inside]
-        flat[index] = table[flat[index]]
-
-    def _rain(self, flat, seconds, weather, light) -> None:
+    def _rain(self, image, seconds, weather, light) -> None:
         width, height = self.size
         count = int(self.COUNT*weather.rain)
         slant = .35*weather.wind  # pixels sideways for each pixel down
@@ -661,12 +765,12 @@ class Precipitation:
             drops = np.flatnonzero(self.near[:count] == near)
             fall = height + length
             top = (self.y[drops]*fall + speed*self.pace[drops]*seconds) % fall - length
-            rows = (top[:, None] + np.arange(length)).astype(int)
-            columns = (self.x[drops, None]*width*1.4 - width*.2 + slant*rows).astype(int)
-            for dx in (0, 1) if near else (0,):
-                self._mix(flat, rows, columns + dx, blend565(colour, alpha))
+            left = self.x[drops]*width*1.4 - width*.2 + slant*top
+            down = np.tile(np.arange(length), 2 if near else 1)
+            across = np.floor(slant*down) + np.arange(len(down))//length  # a near drop is two pixels wide
+            fastpixels.stamp(image, np.floor(left), np.floor(top), across, down, blend565(colour, alpha))
 
-    def _snow(self, flat, seconds, weather, light) -> None:
+    def _snow(self, image, seconds, weather, light) -> None:
         width, height = self.size
         count = int(self.COUNT*.8*weather.snow)
         size, pace = self.flake[:count], self.pace[:count]
@@ -678,13 +782,63 @@ class Precipitation:
         core, rim = blend565(colour, .9), blend565(colour, .4)
         for side in np.unique(size):
             flakes = size == side
-            top, left = rows[flakes].astype(int), columns[flakes].astype(int)
-            for dy in range(side):
-                for dx in range(side):
-                    self._mix(flat, top + dy, left + dx, core)
-            for edge in range(side):  # a soft edge, so a flake looks round
-                for dy, dx in ((-1, edge), (side, edge), (edge, -1), (edge, side)):
-                    self._mix(flat, top + dy, left + dx, rim)
+            left, top = np.floor(columns[flakes]), np.floor(rows[flakes])
+            down, across = np.divmod(np.arange(side*side), side)
+            fastpixels.stamp(image, left, top, across, down, core)
+            edge = np.arange(side)  # a soft edge, so a flake looks round
+            before, after = np.full(side, -1), np.full(side, side)
+            fastpixels.stamp(image, left, top, np.concatenate([edge, edge, before, after]),
+                             np.concatenate([before, after, edge, edge]), rim)
+
+
+# Words on the picture ------------------------------------------------------
+
+class Caption:
+    """A line of words near the bottom of the picture: what is being typed, and the frame's replies."""
+    FONT = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+    PLATE, INK = np.array([10, 14, 20], np.float32), np.array([245, 246, 248], np.float32)
+
+    def __init__(self, height: int):
+        size = max(12, height//30)
+        try:
+            self.font = ImageFont.truetype(self.FONT, size)
+        except OSError:
+            self.font = ImageFont.load_default(size)
+        self.size, self.margin = size, height//18
+        self.text, self.until = "", 0.
+        self.drawn, self.shape = None, None  # the words last laid out, and how
+
+    def say(self, text: str, seconds: float, now: float) -> None:
+        self.text, self.until = text, now + seconds
+
+    def showing(self, now: float) -> str:
+        """The words to show now, if any."""
+        if now >= self.until:
+            self.text = ""
+        return self.text
+
+    def _layout(self, width: int) -> tuple:
+        """The size of the plate, which of its pixels are plate and which are ink, and how much ink."""
+        pad, text = self.size//2, self.text
+        while len(text) > 1 and self.font.getlength(text) > width - 2*self.margin - 4*pad:
+            text = "…" + text[2:]  # the end is where the typing happens
+        box = round(self.font.getlength(text)) + 4*pad, self.size + 2*pad
+        plate, ink = Image.new("1", box), Image.new("L", box)
+        ImageDraw.Draw(plate).rounded_rectangle((0, 0, box[0] - 1, box[1] - 1), box[1]//2, fill=1)
+        ImageDraw.Draw(ink).text((2*pad, box[1]//2), text, font=self.font, fill=255, anchor="lm")
+        ink = np.asarray(ink)
+        return box, np.nonzero(np.asarray(plate)), np.nonzero(ink), ink[ink > 0, None]/np.float32(255)
+
+    def draw(self, image: np.ndarray) -> None:
+        """Draw the words into the picture."""
+        if self.drawn != (self.text, image.shape):
+            self.drawn, self.shape = (self.text, image.shape), self._layout(image.shape[1])
+        (width, height), plate, ink, cover = self.shape
+        top, left = image.shape[0] - self.margin - height, (image.shape[1] - width)//2
+        area = image[top:top + height, left:left + width]
+        area[plate] = blend565(self.PLATE, .65)[area[plate]]
+        behind = _RGB8[area[ink]]
+        area[ink] = to565(behind + (self.INK - behind)*cover)
 
 
 # Decoded loops -----------------------------------------------------------
@@ -709,6 +863,11 @@ class Loop:
     def frame_at(self, seconds: float) -> int:
         return bisect.bisect_right(self.ends, int(seconds*1000) % self.ends[-1])
 
+    def until_next(self, seconds: float) -> float:
+        """Seconds until the next frame is due."""
+        into = seconds*1000 % self.ends[-1]
+        return (self.ends[min(bisect.bisect_right(self.ends, into), len(self.ends) - 1)] - into)/1000
+
     def frame(self, seconds: float) -> np.ndarray:
         return self.frames[self.frame_at(seconds)]
 
@@ -716,6 +875,13 @@ class Loop:
         """The light on this scene: without the weather if it keeps its own."""
         light = Light(*light)
         return light if self.weather else light._replace(cloud=0., fog=0.)
+
+    def tables(self, light: tuple) -> list[tuple]:
+        """The arguments of every lut565 that showing it in this light takes."""
+        light = self.weathered(light)
+        if as_painted(light, self.moonlit) and not self.twinkles(light):
+            return []
+        return [(light, glow, self.moonlit) for glow in (False, True)[:1 if self.glow is None else 2]]
 
     def twinkles(self, light: tuple) -> bool:
         """Whether the picture changes between its frames: stars are out."""
@@ -733,16 +899,13 @@ class Loop:
         else:
             image = self._relit(seconds, index, light, moon)
         if flash and self.weather:
-            image = dissolve(image, flash565()[source], .85*flash)
+            image = fastpixels.blend(image, flash565()[source], .85*flash)
         return image
 
     def _relit(self, seconds: float, index: int, light: Light, moon: Moon | None) -> np.ndarray:
         source = self.frames[index]
         tables = lut565(light, moonlit=self.moonlit)
-        image = np.empty_like(source)
-        for row in (0, 1):
-            for column in (0, 1):
-                image[row::2, column::2] = tables[row*2 + column][source[row::2, column::2]]
+        image = fastpixels.light(source, tables)
         flat = image.reshape(-1)
         if self.glow is not None:
             lamps = lut565(light, True, self.moonlit)
@@ -775,8 +938,17 @@ def fit(image: Image.Image, size: tuple[int, int]) -> Image.Image:
     return image.crop((left, top, left+size[0], top+size[1]))
 
 
+def video_ms(index: int, clip: video.Clip) -> int:
+    """When a picture of a video starts, in ms from the first."""
+    return round(index*1000/clip.rate)
+
+
 def read_frames(path: Path, size: tuple[int, int], limit: int = MAX_FRAMES):
-    """(count, iterator of (RGB image, duration ms)) for a still or an animation."""
+    """(count at most, iterator of (RGB array, duration ms)) for a still, an animation or a video."""
+    if video.is_video(path):
+        clip = video.probe(path, min(limit, video.MOST_FRAMES))
+        return clip.count, ((picture, video_ms(index + 1, clip) - video_ms(index, clip))
+                            for index, picture in enumerate(video.pictures(path, size, clip)))
     media = Image.open(path)
     total = getattr(media, "n_frames", 1)
     stride = max(1, math.ceil(total/limit))
@@ -789,7 +961,7 @@ def read_frames(path: Path, size: tuple[int, int], limit: int = MAX_FRAMES):
                 # Browsers treat GIF delays under 20 ms as 100 ms; so do we.
                 duration = media.info.get("duration") or 100
                 duration = (duration if duration >= 20 else 100)*stride if total > 1 else 1000
-                yield fit(frame, size), duration
+                yield np.asarray(fit(frame, size)), duration
     return len(range(0, total, stride)), frames()
 
 
@@ -801,17 +973,27 @@ def read_glow(path: Path, size: tuple[int, int]) -> Image.Image | None:
 
 
 def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_FRAMES) -> Loop:
-    count, frames = read_frames(path, size, limit)
-    packed = np.empty((count, size[1], size[0]), np.uint16)
-    ends, total = [], 0
-    for index, (image, duration) in enumerate(frames):
-        pixels = np.asarray(image)
-        if index == 0:
-            sky = clear_sky(pixels)
-            stars = find_stars(pixels, sky)
-        packed[index] = pack565(pixels)
-        total += duration
-        ends.append(total)
+    filmed = video.is_video(path)
+    count, frames = read_frames(path, size, 1 if filmed else limit)
+    first, duration = next(frames)
+    sky = clear_sky(first)
+    stars = find_stars(first, sky)
+    if filmed:
+        clip = video.probe(path, min(limit, video.MOST_FRAMES))
+        count, pictures = clip.count, video.packed(path, size, clip)
+        packed = np.empty((count, size[1], size[0]), np.uint16)
+        ends = []
+        for index, picture in enumerate(pictures):
+            packed[index] = picture
+            ends.append(video_ms(index + 1, clip))
+        count = len(ends)
+        packed = packed[:count]
+    else:
+        packed = np.empty((count, size[1], size[0]), np.uint16)
+        packed[0], ends = fastpixels.pack(first), [duration]
+        for index, (pixels, duration) in enumerate(frames, 1):
+            packed[index] = fastpixels.pack(pixels)
+            ends.append(ends[-1] + duration)
     mask = read_glow(glow_path(name, path), size)
     glow = None if mask is None else np.flatnonzero(np.asarray(mask) > 127)
     clear = None
@@ -820,8 +1002,9 @@ def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_F
         # so balloons, birds and snow pass in front of it.
         behind = packed.reshape(count, -1)[:, stars.index]
         clear = same_colour565(behind, behind[0])
-    return Loop(packed, ends, glow, name not in PAINTED_AT_NIGHT, stars, clear,
-                None if stars is None else sky, name not in OWN_WEATHER)
+    own_weather = clip_notes(path).get("weather") == "own" if video.is_video(path) else name in OWN_WEATHER
+    return Loop(packed, ends, glow, not keeps_its_light(name, path), stars, clear,
+                None if stars is None else sky, not own_weather)
 
 
 class LoopCache:
@@ -993,16 +1176,95 @@ class Console:
             os.close(self.cursor)
 
 
+class Keyboard:
+    """Typing on the console the frame runs on, such as through a KVM. The letters show on the picture."""
+    PATIENCE = 20  # seconds before an unfinished line is forgotten
+
+    def __init__(self):
+        self.line, self.rest = "", b""
+        self.file = self.before = None
+        try:
+            self.before = termios.tcgetattr(0)
+            quiet = termios.tcgetattr(0)
+            quiet[3] &= ~(termios.ICANON | termios.ECHO)  # letter by letter; Ctrl-C still ends a foreground run
+            quiet[6][termios.VMIN], quiet[6][termios.VTIME] = 0, 0
+            termios.tcsetattr(0, termios.TCSANOW, quiet)
+            self.file = 0
+        except termios.error:
+            pass  # no terminal: started by a script
+
+    def wait(self, seconds: float) -> bool:
+        """Sleep, but wake for a key. Whether there is one."""
+        if self.file is None:
+            time.sleep(seconds)
+            return False
+        try:
+            return bool(select.select([self.file], [], [], seconds)[0])
+        except InterruptedError:
+            return False
+
+    def read(self) -> tuple[str | None, bool]:
+        """(a finished line or None, whether the line being typed changed)."""
+        if self.file is None:
+            return None, False
+        try:
+            data = os.read(self.file, 1024)
+        except BlockingIOError:
+            return None, False
+        except OSError:
+            data = b""
+            self.file = None  # the terminal went away
+        return self.type(data)
+
+    def type(self, data: bytes) -> tuple[str | None, bool]:
+        """Take in what was typed: letters, backspace, Enter, and Escape to start over."""
+        if not data:
+            return None, False
+        if data[:1] == b"\x1b":  # Escape, or an arrow or function key, which has no use here
+            self.rest = b""
+            if len(data) == 1:
+                self.line = ""
+            return None, len(data) == 1
+        text, self.rest = self._decode(self.rest + data)
+        for index, letter in enumerate(text):
+            if letter in "\r\n":
+                line, self.line = self.line.strip(), ""
+                return line, True
+            if letter in "\x7f\b":
+                self.line = self.line[:-1]
+            elif letter.isprintable():
+                self.line = (self.line + letter)[-300:]
+        return None, True
+
+    @staticmethod
+    def _decode(data: bytes) -> tuple[str, bytes]:
+        """The whole letters, and the start of one whose other bytes are still to come."""
+        for keep in range(min(3, len(data)) + 1):
+            try:
+                return data[:len(data) - keep].decode(), data[len(data) - keep:]
+            except UnicodeDecodeError:
+                pass
+        return data.decode(errors="ignore"), b""
+
+    def restore(self) -> None:
+        if self.before is not None:
+            try:
+                termios.tcsetattr(0, termios.TCSANOW, self.before)
+            except termios.error:
+                pass
+
+
 @dataclass
 class Settings:
     seconds_per_scene: float = SECONDS_PER_SCENE
     crossfade: float = 3
-    fps: float = 8
+    fps: float | None = None  # None: each picture at its own pace
     day_seconds: float | None = None  # a fast demo cycle instead of the clock
     night: tuple[int, int] = (23*60, 7*60)  # minutes of the day that night starts and ends
     start_scene: str | None = None
     place: tuple[float, float] | None = None  # (latitude, longitude) for the moon and the weather
     weather: str | None = None  # a preset to show instead of the live report
+    remote: int | None = None  # port of the phone page, on this machine only
 
     def light(self, now: float) -> tuple[float, bool]:
         """The sun's elevation and whether it is rising, in the steps the lighting moves in.
@@ -1025,6 +1287,129 @@ class Settings:
         return round(max(-TWILIGHT, min(TWILIGHT, elevation))*8)/8, rising and abs(elevation) < TWILIGHT
 
 
+class Frame:
+    """The picture on the wall: puts the scenes, the light, the weather and the words together, one moment at a time."""
+
+    def __init__(self, pictures: Pictures, settings: Settings, size: tuple[int, int], now: float):
+        self.pictures, self.settings = pictures, settings
+        self.cache = LoopCache(pictures, size)
+        self.sky = Sky(settings.place, PRESETS.get(settings.weather))
+        self.asked_weather = "live"
+        self.sun, self.lighter = Sun(), Lighter()
+        self.falling = Precipitation(*size)
+        self.caption = Caption(size[1])
+        self.programme = Programme(pictures.library, settings.seconds_per_scene, settings.start_scene, now)
+        self.control = Control(lambda: pictures.library, pictures.folder)
+        self.shown, self.scanned = None, time.monotonic()
+        self.drawn = None  # what is on the screen; None when the next moment must be drawn
+        self.loop: Loop | None = None
+
+    def scan(self, now: float) -> None:
+        """Take in the pictures added, replaced and removed."""
+        before = set(self.pictures.library)
+        fresh = self.pictures.scan()
+        for name in sorted(before - set(self.pictures.library)):
+            print(f"{time.strftime('%H:%M')} removed {name}", flush=True)
+        for name in fresh:
+            print(f"{time.strftime('%H:%M')} {'new' if name not in before else 'changed'} {name}", flush=True)
+        if list(self.pictures.library) != self.programme.names:
+            self.programme.replace(self.pictures.library, now)
+        if fresh:
+            self.programme.show_next(fresh, now)
+
+    def obey(self, now: float) -> None:
+        """Do what was asked for since the last moment."""
+        for ask in self.control.waiting():
+            print(f"{time.strftime('%H:%M')} asked: {ask.kind} {ask.value}".rstrip(), flush=True)
+            if ask.kind == "show" and ask.value in self.pictures.library:
+                self.programme.show(ask.value, now)
+            elif ask.kind == "next":
+                self.programme.next(now)
+            elif ask.kind == "stay":
+                self.programme.stay(now)
+            elif ask.kind == "normal":
+                self.programme.resume(now)
+            if ask.kind in ("time", "normal"):
+                self.sun.ask(ask.value or "auto")
+            if ask.kind in ("weather", "normal"):
+                self.asked_weather = ask.value or "live"
+                self.sky.ask(PRESETS.get(self.asked_weather))
+
+    def picture(self, now: float, tick: float) -> np.ndarray | None:
+        """The picture for this moment (now by the clock, tick for motion), or None if the last one still stands."""
+        if tick - self.scanned >= SCAN_SECONDS:
+            self.scanned = tick
+            self.scan(now)
+        self.obey(now)
+        programme, cache = self.programme, self.cache
+        current, upcoming, remaining = programme.at(now)
+        if current != self.shown:
+            print(f"{time.strftime('%H:%M')} {current}", flush=True)
+            self.shown = current
+        cache.keep({current, upcoming})
+        loop = self.loop = cache.get(current)
+        # Decode the next scene shortly before its turn, and once the current one is ready, not alongside it.
+        soon = programme.soon or remaining < max(PRELOAD, self.settings.crossfade)
+        nearby = cache.ready(upcoming) if soon and cache.decoded(current) else None
+        if nearby is not None and programme.soon:
+            programme.hurry(now, self.settings.crossfade)
+            remaining = programme.at(now)[2]
+        fading = remaining < self.settings.crossfade and upcoming != current and nearby is not None
+
+        weather, moon = self.sky.weather(now), self.sky.moon(now)
+        light = Light(*self.sun.light(self.settings.light(now), tick), moonshine(moon),
+                      step(weather.cloud), step(weather.fog))
+        light = self.lighter.settle(light, [loop, nearby] if fading else [loop])
+        self.control.status = Status(current, upcoming, programme.soon or fading, programme.staying, self.sun.asked,
+                                     self.asked_weather, weather.describe(), not loop.weather)
+
+        flash = lightning(tick) if weather.storm else 0.
+        pouring = bool(weather.rain or weather.snow) and loop.weather
+        words = self.caption.showing(tick)
+        # A still by day, or a loop between its frames, needs no work until something changes.
+        moving = fading or loop.twinkles(light) or pouring or bool(flash)
+        moment = (loop, loop.frame_at(tick), light, words)
+        if not moving and moment == self.drawn:
+            return None
+        self.drawn = None if moving else moment
+        image = loop.lit(tick, light, moon, flash)
+        if fading:
+            image = fastpixels.blend(image, nearby.lit(tick, light, moon, flash), 1 - remaining/self.settings.crossfade)
+        if (pouring or words) and np.shares_memory(image, loop.frames):
+            image = image.copy()  # the decoded frame itself: draw on a copy
+        if pouring:
+            self.falling.draw(image, tick, weather, light)
+        if words:
+            self.caption.draw(image)
+        self.control.screen = image
+        return image
+
+    def pause(self, tick: float) -> float:
+        """Seconds to wait before the next moment, when this one was drawn for tick."""
+        if self.settings.fps:
+            return max(0, tick + 1/self.settings.fps - time.monotonic())
+        return min(SLOWEST, self.loop.until_next(time.monotonic()) + .0005)
+
+    def answer(self, line: str) -> None:
+        """Do what was typed, in the background, and show the reply."""
+        def think():
+            reply = self.control.say(line)
+            self.caption.say(reply, 5, time.monotonic())
+        self.caption.say(f"{line} …", 90, time.monotonic())
+        threading.Thread(target=think, daemon=True).start()
+
+    def snapshot(self) -> Image.Image | None:
+        """The picture on the wall at half size, for the phone page."""
+        image = self.control.screen
+        return None if image is None else Image.fromarray(_RGB8[image[::2, ::2]].astype(np.uint8))
+
+
+def first_picture(path: Path) -> Image.Image:
+    """The first picture of a scene, for its thumbnail."""
+    pixels, _ = next(read_frames(path, (960, 540), 1)[1])
+    return Image.fromarray(pixels)
+
+
 def run(device: str, pictures: Pictures, settings: Settings) -> None:
     running = True
 
@@ -1035,63 +1420,36 @@ def run(device: str, pictures: Pictures, settings: Settings) -> None:
     signal.signal(signal.SIGTERM, stop)
 
     fb = Framebuffer(device)
-    console = Console()
+    console, keyboard = Console(), Keyboard()
     try:
-        cache = LoopCache(pictures, (fb.width, fb.height))
-        sky = Sky(settings.place, PRESETS.get(settings.weather))
-        falling = Precipitation(fb.width, fb.height)
-        programme = Programme(pictures.library, settings.seconds_per_scene, settings.start_scene, time.time())
-        shown, scanned = None, time.monotonic()
-        drawn = None  # (loop, frame, light) on the screen; None when the next tick must draw
+        frame = Frame(pictures, settings, (fb.width, fb.height), time.time())
+        if settings.remote:
+            try:
+                serve(frame.control, settings.remote, first_picture, frame.snapshot)
+            except OSError as error:  # the picture matters more than the page
+                print(f"No phone page: {error}", file=sys.stderr, flush=True)
         while running:
-            tick = time.monotonic()
-            now = time.time()
             if not console.visible():
-                drawn = None  # the other console draws over the picture
+                frame.drawn = None  # the other console draws over the picture
                 time.sleep(.2)
                 continue
-            if tick - scanned >= SCAN_SECONDS:
-                scanned, before = tick, set(pictures.library)
-                fresh = pictures.scan()
-                for name in sorted(before - set(pictures.library)):
-                    print(f"{time.strftime('%H:%M')} removed {name}", flush=True)
-                for name in fresh:
-                    print(f"{time.strftime('%H:%M')} {'new' if name not in before else 'changed'} {name}", flush=True)
-                if list(pictures.library) != programme.names:
-                    programme.replace(pictures.library, now)
-                if fresh:
-                    programme.show_next(fresh, now)
-            current, upcoming, remaining = programme.at(now)
-            if current != shown:
-                print(f"{time.strftime('%H:%M')} {current}", flush=True)
-                shown = current
-            cache.keep({current, upcoming})
-            weather, moon = sky.weather(now), sky.moon(now)
-            light = Light(*settings.light(now), moonshine(moon), step(weather.cloud), step(weather.fog))
-            loop = cache.get(current)
-            # Decode the next scene once the current one is ready, not alongside it.
-            nearby = cache.ready(upcoming) if cache.decoded(current) else None
-            if nearby is not None:
-                programme.hurry(now, settings.crossfade)
-            fading = remaining < settings.crossfade and upcoming != current and nearby is not None
-            flash = lightning(tick) if weather.storm else 0.
-            pouring = bool(weather.rain or weather.snow) and loop.weather
-            frame = (loop, loop.frame_at(tick), light)
-            # A still by day, or a loop between its frames, needs no work until something changes.
-            moving = fading or loop.twinkles(light) or pouring or bool(flash)
-            if moving or frame != drawn:
-                image = loop.lit(tick, light, moon, flash)
-                if fading:
-                    image = dissolve(image, nearby.lit(tick, light, moon, flash), 1 - remaining/settings.crossfade)
-                if pouring:
-                    image = falling.draw(image, tick, weather, light)
+            tick = time.monotonic()
+            line, typed = keyboard.read()
+            if line:
+                frame.answer(line)
+            elif typed:
+                frame.caption.say(f"› {keyboard.line}▏" if keyboard.line else "", keyboard.PATIENCE, tick)
+            elif keyboard.line and not frame.caption.showing(tick):
+                keyboard.line = ""
+            image = frame.picture(time.time(), tick)
+            if image is not None:
                 fb.show(image)
-                drawn = None if moving else frame
-            time.sleep(max(0, 1/settings.fps - (time.monotonic()-tick)))
+            keyboard.wait(frame.pause(tick))
     finally:
         try:
             fb.close()
         finally:
+            keyboard.restore()
             console.restore()
 
 
@@ -1104,12 +1462,11 @@ def relit_frames(name: str, path: Path, light: tuple[float, bool], limit: int = 
     strength = star_strength(light)
     _, frames = read_frames(path, SCREEN, limit)
     elapsed = 0
-    for index, (image, duration) in enumerate(frames):
-        pixels = np.asarray(image)
+    for index, (pixels, duration) in enumerate(frames):
         if index == 0:
             stars = find_stars(pixels)
             sky = None if stars is None else pixels.reshape(-1, 3)[stars.index].astype(np.int16)
-        moonlit = name not in PAINTED_AT_NIGHT
+        moonlit = not keeps_its_light(name, path)
         lit = relight(pixels, light, moonlit=moonlit)
         if lamps is not None:
             lit[lamps] = relight(pixels[lamps], light, True, moonlit)
@@ -1160,15 +1517,15 @@ def export_gif(name: str, path: Path, light: tuple[float, bool], output: Path, w
 # Command line ------------------------------------------------------------
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Painted, animated landscapes for a framebuffer picture frame")
+    parser = argparse.ArgumentParser(description="Living landscapes, filmed or painted, for a framebuffer picture frame")
     parser.add_argument("--device", default="/dev/fb0", help="framebuffer device (default: /dev/fb0)")
     parser.add_argument("--scenes-dir", type=Path, default=PICTURES,
-                        help="folder of your own stills, GIFs or WebPs to add to the playlist")
+                        help="folder of your own stills, videos, GIFs or WebPs to add to the playlist")
     parser.add_argument("--start-scene", help="scene to show first; the clock-based playlist follows")
     parser.add_argument("--seconds-per-scene", type=float, default=SECONDS_PER_SCENE,
                         help="seconds per scene (default: 720)")
     parser.add_argument("--crossfade", type=float, default=3, help="seconds to fade between scenes (default: 3)")
-    parser.add_argument("--fps", type=float, default=8, help="frames per second (default: 8, as the loops)")
+    parser.add_argument("--fps", type=float, help="frames per second (default: as each picture was made)")
     parser.add_argument("--day-seconds", type=float,
                         help="run a fast day/night cycle of this length instead of following the sun")
     parser.add_argument("--night", default="23:00-07:00",
@@ -1177,6 +1534,8 @@ def main() -> None:
                         help="show the real moon and the live weather for this place, e.g. 52.23,21.01")
     parser.add_argument("--weather", choices=sorted(PRESETS),
                         help="show this weather instead of the live report, to try it out")
+    parser.add_argument("--remote", type=int, metavar="PORT",
+                        help="serve the phone page on this port of this machine, for Tailscale to pass on")
     parser.add_argument("--scene", help="scene to export (default: woodland)")
     parser.add_argument("--at", help="time of day to light an export, HH:MM (default: now)")
     parser.add_argument("--export", type=Path, metavar="FILE", help="write a still (.png, .jpg, .ppm)")
@@ -1188,12 +1547,12 @@ def main() -> None:
     if args.tty:
         from tty_scene import run_tty
         try:
-            run_tty(1, int(args.fps), args.day_seconds or 120)
+            run_tty(1, int(args.fps or 8), args.day_seconds or 120)
         except KeyboardInterrupt:
             pass
         return
 
-    if min(args.fps, args.seconds_per_scene) <= 0 or args.crossfade < 0 or (args.day_seconds or 1) <= 0:
+    if min(args.fps or 1, args.seconds_per_scene) <= 0 or args.crossfade < 0 or (args.day_seconds or 1) <= 0:
         parser.error("durations and fps must be positive")
     try:
         night = parse_night(args.night)
@@ -1207,7 +1566,7 @@ def main() -> None:
         if name and name not in library:
             parser.error(f"unknown scene {name!r}; choose from {', '.join(library)}")
     settings = Settings(args.seconds_per_scene, args.crossfade, args.fps, args.day_seconds,
-                        night, args.start_scene, place, args.weather)
+                        night, args.start_scene, place, args.weather, args.remote)
 
     if args.export or args.export_gif:
         name = args.scene or SCENES[0]

@@ -214,22 +214,31 @@ class Sky:
     """The moon and the weather for the display, eased so that changes come on gradually."""
 
     EASE = 90  # seconds for weather to come on or clear
+    PROMPT = 2  # and when somebody asked for it
 
     def __init__(self, place: tuple[float, float] | None = None, weather: Weather | None = None):
         self.place = place
         self.feed = WeatherFeed(place) if place and weather is None else None
         self.target = weather or Weather()
         self.shown, self.updated = self.target, None
+        self.asked: Weather | None = None  # shown instead of the report
+        self.prompt = False
 
     def moon(self, when: float) -> Moon | None:
         return moon_at(when, self.place) if self.place else None
 
+    def ask(self, weather: Weather | None) -> None:
+        """Show this weather until asked again; None is the report once more."""
+        if weather != self.asked:
+            self.asked, self.prompt = weather, True
+
     def weather(self, now: float) -> Weather:
         """The weather on screen, a step closer to the latest report on each call."""
-        target = self.feed.weather() if self.feed else self.target
-        step = 1 if self.updated is None else min(1, max(0, now - self.updated)/self.EASE)
+        target = self.asked or (self.feed.weather() if self.feed else self.target)
+        ease_over = self.PROMPT if self.prompt else self.EASE
+        step = 1 if self.updated is None else min(1, max(0, now - self.updated)/ease_over)
         # Until the first report is in, nothing eases: it shows at once when it comes.
-        self.updated = now if self.feed is None or self.feed.fetched else None
+        self.updated = now if self.asked or self.feed is None or self.feed.fetched else None
         shown = self.shown
 
         def ease(name: str) -> float:
@@ -237,4 +246,5 @@ class Sky:
             value = getattr(shown, name) + (goal - getattr(shown, name))*step
             return value if abs(value - goal) > .005 else goal
         self.shown = replace(target, **{name: ease(name) for name in ("rain", "snow", "fog", "cloud", "wind")})
+        self.prompt = self.prompt and self.shown != target
         return self.shown

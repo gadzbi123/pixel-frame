@@ -1,8 +1,9 @@
 # Pixel Frame
 
-Painted, animated landscapes for a Raspberry Pi picture frame. Ten 1920×1080
-scenes play as seamless 24-second loops on the Linux framebuffer. There is no
-desktop, touchscreen or network service involved.
+Living landscapes for a Raspberry Pi picture frame: 22 scenes play as seamless
+1920×1080 loops, filmed or painted, lit for the time of day and the weather
+outside. They are drawn straight to the Linux console, without a desktop or a
+browser. Type on its keyboard, or talk to it from a phone, to change the picture.
 
 ![Woodland in late-afternoon light](pictures/previews/woodland.gif)
 
@@ -46,7 +47,52 @@ restart:
 PIXEL_FRAME_ARGS="--night 22:00-06:30 --seconds-per-scene 600"
 ```
 
+## Ask it for something
+
+Type on the frame's own keyboard, for example through a KVM. The words show on
+the picture; Enter sends them and Escape clears them. English and Polish both
+work:
+
+| Say | What happens |
+| --- | --- |
+| `show the harbour`, `pokaż wodospad` | That scene comes on for a full slot |
+| `next`, `następny` | The next scene |
+| `stay on this one`, `zostań` | It stays until you ask for something else |
+| `make it snow`, `pada deszcz` | Weather: clear, cloudy, fog, drizzle, rain, snow or storm |
+| `sunset`, `w nocy` | Light: sunrise, day, sunset or night |
+| `harbour at night in the rain` | Several things at once |
+| `paint a foggy fjord with a red cabin` | A new picture, in 3 to 10 minutes |
+| `back to normal`, `wróć do normy` | The playlist, the clock and the real weather again |
+
+Anything else, such as `something calm with water`, goes to Claude if the
+`claude` command is installed and signed in, and takes a few seconds. Painting
+needs the `codex` command. Both send only the request, the scene names and what
+is on the frame. Everything else in the table works without a network.
+
+### From a phone
+
+The frame can serve a page with the same requests, buttons, a live view and a
+microphone. It listens on the Pi only, and [Tailscale](https://tailscale.com)
+brings it to your own devices over HTTPS, which browsers ask for before they
+allow the microphone. Everybody on your tailnet can use it; nobody else can.
+
+```bash
+# in /etc/default/pixel-frame, then: pixel-frame restart
+PIXEL_FRAME_ARGS="--remote 8377"
+
+sudo tailscale serve --bg --https=8443 http://127.0.0.1:8377   # once
+```
+
+Open `https://<the Pi's name>.<your tailnet>.ts.net:8443`. The microphone button
+uses the browser's own speech recognition, which in most browsers sends the
+sound to the browser's maker. The microphone on the phone's keyboard works too.
+To take the page away again: `sudo tailscale serve --https=8443 off`.
+
 ## What you see
+
+**Filmed or painted.** A video in `pictures/videos/` is shown instead of the
+painting with the same name. Delete the video and the painting comes back. The
+videos are not in this repository; see [Filmed scenes](#filmed-scenes).
 
 **Day and night.** Night is from 23:00 to 07:00; the rest of the day a scene is
 shown as painted. At 23:00 the picture turns golden and night falls over 15
@@ -115,8 +161,8 @@ gives a quick tour.
 
 ## Your own scenes
 
-Put stills or animations in `pictures/`: PNG, JPG, animated GIF or WebP. Each
-file joins the playlist all year under its file name, with the same day and
+Put stills, animations or videos in `pictures/`: PNG, JPG, animated GIF, WebP,
+MP4 or MOV. Each file joins the playlist all year under its file name, with the same day and
 night lighting. Pictures are scaled to fill the screen. Small pixel art keeps
 its hard edges.
 
@@ -136,6 +182,27 @@ where the light is: `pictures/harbour.png` and `pictures/harbour-glow.png`. Trac
 each light closely: the mask is on or off per pixel, and at night a lit wall
 beside a window shows.
 
+Videos need ffmpeg (`sudo apt install ffmpeg`). The first 300 pictures of one
+play as a loop, at up to 30 a second.
+
+## Filmed scenes
+
+`pictures/videos/clips.json` lists the footage for each scene: its title, author,
+licence and page, and the stretch to use. The licences allow using the clips, not
+passing them on, so the files stay out of the repository. To make the loops,
+download each clip from its page as `~/.cache/pixel-frame/footage/<scene>.mp4`, then:
+
+```bash
+.venv-animation/bin/python build_video_loops.py            # all of them
+.venv-animation/bin/python build_video_loops.py waterfall  # or some
+```
+
+`build_video_loops.py` scales 4K footage down to the screen, finds the stretch
+whose end looks most like its start, and melts the one into the other. Where a
+plain crossfade would blur water and leaves, it keeps their texture. It can also
+take out a slight drift of the camera. The options are described at the top of
+the file. The running frame picks up each finished loop by itself.
+
 ## Share a scene
 
 GIFs play everywhere, so the frame exports them, lit for any time of day:
@@ -150,7 +217,7 @@ palette and only stores the pixels that changed, which keeps a 24-second loop
 small enough to send in a chat. `pictures/previews/woodland.gif` above is made
 this way.
 
-## How the loops are made
+## How the painted loops are made
 
 Each scene starts as one painted keyframe. `upscale_keyframes.py` enlarges the
 836×470 painting to 1920×1080 with Real-ESRGAN, so the loops are sharp rather
@@ -182,15 +249,24 @@ last-to-first transition, and refreshes the posters for
 
 ## Under the hood
 
-The player decodes the current and the next scene in the background and keeps
-their frames in the display's RGB565 format. Lighting a frame is then one
-table lookup per pixel, about 35 ms on a Pi 4 at 8 FPS. The tables come in
-fours, one per cell of a 2×2 dither, because 16-bit colour has too few dark
-levels for a night sky and would band. It needs an RGB565 (16-bit) Linux
-framebuffer and reads its resolution, offsets and stride.
+The player decodes a scene in the background and keeps its frames in memory, in
+the display's RGB565 format: up to 1.2 GB for a filmed loop. The next scene is
+decoded in the last 90 seconds before its turn, so two are in memory only then.
+In clear daylight a frame is copied to the screen as it is. In other light each
+pixel takes one table lookup, about 10 ms a frame on a Pi 4, so video keeps its
+24 to 30 frames a second in the rain at night. The tables come in fours, one per
+cell of a 2×2 dither, because 16-bit colour has too few dark levels for a night
+sky and would band.
+
+The per-pixel work is in `fastpixels.c`, which the player compiles on its first
+run if there is a C compiler. Without one it uses NumPy, which looks the same
+and is fast enough for the paintings but not for video. The player needs an
+RGB565 (16-bit) Linux framebuffer and reads its resolution, offsets and stride.
+
+`control.py` turns requests into actions and serves `remote.html`, the phone page.
 
 ```bash
-python3 -m unittest -v                                        # player
+python3 -m unittest -v test_rendering test_video test_control test_sky  # player
 .venv-animation/bin/python -m unittest test_animation_encoder # build
 ```
 

@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#11161a">
+<title>Pixel Frame</title>
+<style>
+:root { --ground: #11161a; --raised: #1b2328; --line: #2d383e; --ink: #edf1f0; --soft: #9fb0b3; --lamp: #ffc478; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ground); color: var(--ink); font: 1rem/1.45 system-ui, sans-serif;
+  padding-bottom: env(safe-area-inset-bottom); }
+main { max-width: 34rem; margin: 0 auto; padding: 0 1rem 2rem; }
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
+figure { margin: 0 -1rem; position: relative; background: #000; aspect-ratio: 16/9; overflow: hidden; }
+figure img { width: 100%; height: 100%; object-fit: cover; display: block; }
+figcaption { position: absolute; inset: auto 0 0; padding: 2.5rem 1rem .7rem;
+  background: linear-gradient(transparent, #000a); }
+figcaption b { font-size: 1.35rem; font-weight: 600; display: block; line-height: 1.2; }
+figcaption span { color: #dce4e4; font-size: .9rem; }
+form { display: flex; gap: .5rem; margin-top: 1rem; }
+form input { flex: 1; min-width: 0; min-height: 3.25rem; padding: 0 1rem; border-radius: 1.625rem;
+  border: 1px solid var(--line); background: var(--raised); font-size: 1.0625rem; }
+form input::placeholder { color: var(--soft); }
+.round { width: 3.25rem; height: 3.25rem; flex: none; border: 0; border-radius: 50%; background: var(--lamp);
+  color: #241503; display: grid; place-items: center; }
+.round svg { width: 1.5rem; height: 1.5rem; }
+#mic.on { animation: listen 1.2s ease-in-out infinite; }
+@keyframes listen { 50% { box-shadow: 0 0 0 .5rem #ffc47840; } }
+#language { align-self: center; border: 0; background: none; color: var(--soft); min-width: 2.75rem; min-height: 2.75rem; }
+#reply { min-height: 1.45rem; margin: .6rem 1rem 0; color: var(--lamp); }
+h2 { font-size: .95rem; font-weight: 600; color: var(--soft); margin: 1.5rem 0 .5rem; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; }
+.row button { min-height: 2.75rem; padding: 0 1rem; border-radius: 1.375rem; border: 1px solid var(--line);
+  background: var(--raised); }
+.row button[aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: var(--ground); }
+#moves { margin-top: 1rem; }
+#moves button { flex: 1; white-space: nowrap; }
+#scenes { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr)); gap: .75rem .5rem; }
+#scenes button { padding: 0; border: 0; background: none; text-align: left; }
+#scenes img { width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: .5rem; display: block;
+  background: var(--raised); }
+#scenes span { display: block; padding: .25rem .1rem 0; font-size: .95rem; }
+#scenes [aria-pressed=true] img { outline: 3px solid var(--lamp); outline-offset: -3px; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { #mic.on { animation: none; box-shadow: 0 0 0 .4rem #ffc47840; } }
+</style>
+</head>
+<body>
+<main>
+  <figure>
+    <img id="screen" alt="What the frame shows now" hidden>
+    <figcaption><b id="scene">Connecting…</b><span id="now"></span></figcaption>
+  </figure>
+
+  <form id="ask">
+    <input id="text" aria-label="Ask the frame" placeholder="Say or type what to show" maxlength="300"
+      autocomplete="off" enterkeyhint="send">
+    <button id="language" type="button" hidden></button>
+    <button id="mic" class="round" type="button" aria-label="Speak" hidden>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+    </button>
+    <button id="send" class="round" aria-label="Send">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>
+    </button>
+  </form>
+  <p id="reply" role="status"></p>
+
+  <div class="row" id="moves">
+    <button data-kind="next">Next</button>
+    <button data-kind="stay">Stay</button>
+    <button data-kind="normal">Back to normal</button>
+  </div>
+
+  <h2>Light</h2>
+  <div class="row" id="time"></div>
+  <h2>Weather</h2>
+  <div class="row" id="weather"></div>
+  <h2>Scenes</h2>
+  <div id="scenes"></div>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const LIGHT = { auto: 'By the clock', sunrise: 'Sunrise', day: 'Day', sunset: 'Sunset', night: 'Night' }
+const WEATHER = { live: 'As outside', clear: 'Clear', cloudy: 'Cloudy', fog: 'Fog', drizzle: 'Drizzle', rain: 'Rain', snow: 'Snow', storm: 'Storm' }
+const title = name => name[0].toUpperCase() + name.slice(1).replaceAll('-', ' ')
+let scenes = '', trouble = ''
+
+async function post(path, body) {
+  $('reply').textContent = path === '/say' ? 'Thinking…' : ''
+  try {
+    const answer = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    if (!answer.ok) throw 0
+    $('reply').textContent = (await answer.json()).reply
+  } catch { $('reply').textContent = 'The frame did not answer. Try again.' }
+  setTimeout(refresh, 300)
+}
+
+function choices(box, kind, names) {
+  for (const [value, name] of Object.entries(names)) {
+    const button = document.createElement('button')
+    button.textContent = name
+    button.dataset.kind = kind
+    button.dataset.value = value
+    box.append(button)
+  }
+}
+choices($('time'), 'time', LIGHT)
+choices($('weather'), 'weather', WEATHER)
+
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-kind]')
+  if (button) post('/do', { kind: button.dataset.kind, value: button.dataset.value || '' })
+})
+$('ask').addEventListener('submit', event => {
+  event.preventDefault()
+  const text = $('text').value.trim()
+  if (!text) return $('text').focus()
+  $('text').value = ''
+  offer()
+  post('/say', { text })
+})
+
+/* Speaking: the browser's own recognition where it has one. The keyboard's microphone always works. */
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+let listening = null, language = localStorage.language || (navigator.language.startsWith('pl') ? 'pl-PL' : 'en-GB')
+const offer = () => {
+  const speak = Recognition && !$('text').value
+  $('mic').hidden = !speak
+  $('send').hidden = speak
+}
+if (Recognition) {
+  const name = () => {
+    $('language').textContent = language.slice(0, 2).toUpperCase()
+    $('language').setAttribute('aria-label', language === 'pl-PL' ? 'Listening for Polish. Switch to English' : 'Listening for English. Switch to Polish')
+  }
+  $('language').hidden = false
+  $('language').onclick = () => { localStorage.language = language = language === 'pl-PL' ? 'en-GB' : 'pl-PL'; name() }
+  name()
+  $('mic').onclick = () => {
+    if (listening) return listening.stop()
+    listening = new Recognition()
+    listening.lang = language
+    listening.interimResults = true
+    let heard = ''
+    listening.onresult = event => {
+      heard = [...event.results].map(result => result[0].transcript).join('')
+      $('reply').textContent = heard
+    }
+    listening.onerror = event => {
+      $('reply').textContent = event.error === 'not-allowed' ? 'The browser may not use the microphone. Tap the box and use the keyboard\'s microphone.' : 'I did not hear anything.'
+    }
+    listening.onend = () => {
+      listening = null
+      $('mic').classList.remove('on')
+      if (heard.trim()) post('/say', { text: heard })
+    }
+    $('mic').classList.add('on')
+    $('reply').textContent = 'Listening…'
+    listening.start()
+  }
+}
+$('text').addEventListener('input', offer)
+offer()
+
+function press(box, value) {
+  for (const button of $(box).children) button.setAttribute('aria-pressed', button.dataset.value === value)
+}
+async function refresh() {
+  let state
+  try {
+    const answer = await fetch('/state')
+    if (!answer.ok) throw 0
+    state = await answer.json()
+  } catch {
+    $('scene').textContent = 'The frame is not answering'
+    $('now').textContent = 'It may be restarting.'
+    return
+  }
+  if (!state.scene) return
+  $('scene').textContent = title(state.scene)
+  $('now').textContent = state.painting ? `Painting “${state.painting}”…`
+    : state.changing ? `${title(state.upcoming)} is coming up` : state.staying ? 'Staying on this one' : `Next: ${title(state.upcoming)}`
+  $('moves').children[1].setAttribute('aria-pressed', state.staying)
+  press('time', state.time)
+  press('weather', state.weather)
+  if (state.trouble && state.trouble !== trouble) $('reply').textContent = state.trouble
+  trouble = state.trouble
+  if (scenes !== state.scenes.join()) {
+    scenes = state.scenes.join()
+    $('scenes').replaceChildren(...state.scenes.map(name => {
+      const button = document.createElement('button'), image = new Image(), label = document.createElement('span')
+      image.loading = 'lazy'
+      image.alt = ''
+      image.src = `/thumb/${encodeURIComponent(name)}`
+      label.textContent = title(name)
+      button.append(image, label)
+      Object.assign(button.dataset, { kind: 'show', value: name })
+      return button
+    }))
+  }
+  press('scenes', state.scene)
+}
+async function look() {
+  const image = new Image()
+  image.src = `/screen.jpg?${Date.now()}`
+  try { await image.decode() } catch { return }
+  image.id = 'screen'
+  image.alt = $('screen').alt
+  $('screen').replaceWith(image)
+}
+async function watch() {
+  if (!document.hidden) await Promise.all([refresh(), look()])
+  setTimeout(watch, 2500)
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh() })
+watch()
+</script>
+</body>
+</html>

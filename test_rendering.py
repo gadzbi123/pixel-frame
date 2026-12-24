@@ -4,10 +4,12 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from PIL import Image
 
+import fastpixels
 import pixel_frame as pf
 from tty_scene import render_text
 
@@ -165,7 +167,7 @@ class StarTests(unittest.TestCase):
         np.testing.assert_array_equal(hidden, starless.lit(.1, NIGHT).reshape(-1)[loop.stars.index[behind]])
 
     def test_no_stars_by_day(self):
-        frames = pf.pack565(np.asarray(landscape()))[None]
+        frames = fastpixels.pack(np.asarray(landscape()))[None]
         stars = pf.find_stars(np.asarray(landscape()))
         np.testing.assert_array_equal(pf.Loop(frames, [1000], stars=stars).lit(0, DAY),
                                       pf.Loop(frames, [1000]).lit(0, DAY))
@@ -294,6 +296,185 @@ class ProgrammeTests(unittest.TestCase):
         programme.replace([name for name in pf.SCENES if name != "christmas"], self.NOW+1)
         self.assertNotEqual(programme.at(self.NOW+1)[0], "christmas")
 
+    def test_a_scene_asked_for_comes_on_once_ready_for_a_full_slot(self):
+        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
+        clock, _, remaining = programme.at(self.NOW)
+        programme.show("sakura", self.NOW)
+        self.assertEqual(programme.at(self.NOW+1), (clock, "sakura", remaining-1))  # still decoding
+        programme.hurry(self.NOW+2, 3)
+        self.assertEqual(programme.at(self.NOW+5.5)[::2], ("sakura", 719.5))
+        programme.show("sakura", self.NOW+300)  # asked again: a full slot from now
+        self.assertEqual(programme.at(self.NOW+300)[::2], ("sakura", 720))
+        self.assertEqual(programme.at(self.NOW+1100), pf.Programme(pf.SCENES, 720).at(self.NOW+1100))
+
+    def test_the_last_scene_asked_for_wins(self):
+        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
+        for name in ("sakura", "winter", "christmas"):
+            programme.show(name, self.NOW)
+        self.assertEqual(programme.at(self.NOW)[1], "christmas")
+
+    def test_next_moves_on_each_time(self):
+        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
+        seen = [programme.at(self.NOW)[0]]
+        for press in range(1, 9):
+            now = self.NOW + 10*press
+            self.assertEqual(programme.next(now), programme.at(now)[1])
+            programme.hurry(now, 3)
+            seen.append(programme.at(now+4)[0])
+        self.assertEqual(set(seen), set(pf.playlist(pf.SCENES, 7)))  # every scene of the month
+
+    def test_staying_lasts_until_something_else_is_asked_for(self):
+        for leave in (lambda p, now: p.next(now), lambda p, now: p.show("sakura", now), lambda p, now: p.resume(now)):
+            programme = pf.Programme(pf.SCENES, 720, "winter", self.NOW)
+            programme.stay(self.NOW+5)
+            week = self.NOW + 7*86400
+            self.assertEqual(programme.at(week)[0], "winter")
+            self.assertTrue(programme.staying)
+            leave(programme, week)
+            self.assertFalse(programme.staying)
+            programme.hurry(week, 3)
+            self.assertNotEqual(programme.at(week+4)[0], "winter")
+            self.assertLess(programme.at(week+4)[2], 721)
+
+    def test_resuming_leads_back_to_the_clock(self):
+        programme, clock = pf.Programme(pf.SCENES, 720, "winter", self.NOW), pf.Programme(pf.SCENES, 720)
+        programme.resume(self.NOW+20)
+        programme.hurry(self.NOW+20, 3)
+        self.assertEqual(programme.at(self.NOW+24)[0], clock.at(self.NOW+24)[0])
+        programme = pf.Programme(pf.SCENES, 720, now=self.NOW)
+        programme.resume(self.NOW)
+        self.assertEqual(programme.at(self.NOW), clock.at(self.NOW))
+
+
+class SunTests(unittest.TestCase):
+    def test_another_time_of_day_is_reached_in_small_steps(self):
+        sun = pf.Sun()
+        self.assertEqual(sun.light(DAY, 0), DAY)
+        sun.ask("night")
+        steps = [sun.light(DAY, tick/24)[0] for tick in range(1, 24*8)]
+        self.assertTrue(all(0 <= before - after <= .5 for before, after in zip([12.] + steps, steps)))
+        self.assertEqual(steps[-1], -12)
+        sun.ask("auto")
+        self.assertEqual([sun.light(DAY, 100)[0], sun.light(DAY, 200)], [12, DAY])
+
+    def test_the_clock_is_followed_exactly(self):
+        sun = pf.Sun()
+        self.assertEqual([sun.light((elevation, True), second)[0] for second, elevation in enumerate((3, -8, 11.125))],
+                         [3, -8, 11.125])
+
+
+class LighterTests(unittest.TestCase):
+    def test_the_picture_never_waits_for_a_lookup_table(self):
+        loop, lighter = pf.Loop(np.zeros((1, 2, 2), np.uint16), [1000]), pf.Lighter()
+        first, second = pf.Light(-3.125, True, .35), pf.Light(-3.25, True, .35)
+        self.assertEqual(lighter.settle(first, [loop]), first)
+        self.assertEqual(lighter.settle(second, [loop]), first)
+        lighter.working.join(10)
+        self.assertEqual(lighter.settle(second, [loop]), second)
+        self.assertTrue(all(key in pf._LUT565 for key in loop.tables(second)))
+
+
+class KeyboardTests(unittest.TestCase):
+    def keyboard(self):
+        keyboard = pf.Keyboard.__new__(pf.Keyboard)
+        keyboard.line, keyboard.rest = "", b""
+        return keyboard
+
+    def test_a_line_is_typed_letter_by_letter(self):
+        keyboard = self.keyboard()
+        for byte in "pokaż łąkęę".encode():
+            self.assertIsNone(keyboard.type(bytes([byte]))[0])
+        keyboard.type(b"\x7f")
+        self.assertEqual(keyboard.line, "pokaż łąkę")
+        self.assertEqual(keyboard.type(b"\r"), ("pokaż łąkę", True))
+        self.assertEqual(keyboard.line, "")
+
+    def test_escape_clears_and_arrows_do_nothing(self):
+        keyboard = self.keyboard()
+        keyboard.type(b"rain")
+        self.assertEqual(keyboard.type(b"\x1b[A"), (None, False))
+        self.assertEqual(keyboard.line, "rain")
+        keyboard.type(b"\x1b")
+        self.assertEqual(keyboard.line, "")
+
+
+class CaptionTests(unittest.TestCase):
+    def test_words_show_near_the_bottom_for_their_time(self):
+        caption = pf.Caption(1080)
+        caption.say("Harbour coming up.", 5, 100)
+        self.assertEqual((caption.showing(104.9), caption.showing(105)), ("Harbour coming up.", ""))
+        for words in ("Zażółć", "a very long request " * 20):
+            image = np.full((1080, 1920), 0x8410, np.uint16)
+            caption.say(words, 5, 200)
+            caption.draw(image)
+            rows, columns = np.nonzero(image != 0x8410)
+            self.assertGreater(rows.min(), 900)
+            self.assertGreater(columns.min(), 50)
+            self.assertLess(columns.max(), 1870)
+
+
+class FakeFrame(unittest.TestCase):
+    """The whole frame without a display."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        folder = Path(folder.name)
+        for name, colour in (("harbour", (200, 60, 40)), ("lagoon", (40, 160, 200)), ("mesa", (180, 120, 60))):
+            Image.new("RGB", (64, 36), colour).save(folder/f"{name}.png")
+        patch.object(pf, "SCENES", ()).start()
+        self.addCleanup(patch.stopall)
+        self.now = 720.*1000 + 10
+        self.frame = pf.Frame(pf.Pictures(folder), pf.Settings(), (64, 36), self.now)
+
+    def play(self, seconds):
+        """Let time pass, giving the background threads theirs; return the pictures drawn."""
+        drawn = []
+        for _ in range(round(seconds*8)):
+            self.now += 1/8
+            image = self.frame.picture(self.now, self.now)
+            if image is not None:
+                drawn.append(image)
+            time.sleep(.002)
+        return drawn
+
+    def test_a_still_by_day_is_drawn_once(self):
+        self.assertLessEqual(len(self.play(20)), 2)  # its preview, then the decoded picture
+
+    def test_showing_a_scene_that_was_asked_for(self):
+        self.play(1)
+        name = next(name for name in self.frame.pictures.library if name != self.frame.shown)
+        self.frame.control.say(f"show the {name} at night in the rain")
+        self.play(12)
+        status = self.frame.control.status
+        self.assertEqual((status.scene, status.time, status.weather), (name, "night", "rain"))
+        self.assertIn("rain 7", status.sky)
+        decoded = self.frame.loop.frames.copy()
+        self.assertGreater(len(self.play(2)), 14)  # rain keeps it moving
+        np.testing.assert_array_equal(self.frame.loop.frames, decoded)  # and never marks the decoded picture
+
+        self.frame.control.say("back to normal")
+        self.play(12)
+        status = self.frame.control.status
+        self.assertEqual((status.time, status.weather, status.sky), ("auto", "live", "clear"))
+        self.assertEqual(status.scene, pf.scene_at(self.frame.pictures.library, self.now, 720)[0])
+
+    def test_words_leave_the_decoded_picture_alone(self):
+        self.play(1)
+        decoded = self.frame.loop.frames.copy()
+        self.frame.caption.say("hello", 1, self.now)
+        words = self.play(.5)[-1]
+        self.assertFalse((words == decoded[0]).all())
+        np.testing.assert_array_equal(self.frame.loop.frames, decoded)
+        np.testing.assert_array_equal(self.play(2)[-1], decoded[0])
+
+    def test_the_next_scene_is_decoded_shortly_before_its_turn(self):
+        self.play(2)
+        self.assertEqual(len(self.frame.cache.loops), 1)
+        self.now += 720 - 60
+        self.play(2)
+        self.assertEqual(len(self.frame.cache.loops), 2)
+
 
 
 class FrameTests(unittest.TestCase):
@@ -303,18 +484,6 @@ class FrameTests(unittest.TestCase):
         view[:] = [[1, 2], [3, 4]]
         rows = np.frombuffer(bytes(buffer), "<u2").reshape(3, 4)
         np.testing.assert_array_equal(rows, [[0, 0, 0, 0], [0, 1, 2, 0], [0, 3, 4, 0]])
-
-    def test_dissolve_moves_from_current_to_upcoming(self):
-        counts = []
-        for amount in (0, .25, .5, .75, 1):
-            image = pf.dissolve(np.zeros((64, 64), np.uint16), np.ones((64, 64), np.uint16), amount)
-            counts.append(int(image.sum()))
-        self.assertEqual(counts, [0, 1024, 2048, 3072, 4096])
-
-    def test_dissolve_leaves_the_decoded_frames_alone(self):
-        current, upcoming = np.zeros((64, 64), np.uint16), np.ones((64, 64), np.uint16)
-        pf.dissolve(current, upcoming, .5)
-        self.assertEqual((int(current.sum()), int(upcoming.sum())), (0, 4096))
 
     def test_fit_covers_the_screen(self):
         for size in ((100, 100), (4000, 1000), (40, 30)):
@@ -388,10 +557,10 @@ class DropInTests(unittest.TestCase):
             save_png(folder/"harbour.png", (200, 0, 0))
             pictures = pf.Pictures(folder)
             cache = pf.LoopCache(pictures, (64, 36))
-            self.assertEqual(unpack(int(cache.get("harbour").frames[0, 0, 0])), (206, 0, 0))
+            self.assertEqual(unpack(int(cache.get("harbour").frames[0, 0, 0])), (198, 0, 0))
             save_png(folder/"harbour.png", (0, 0, 200), when=2)
             pictures.scan(), pictures.scan()
-            self.assertEqual(unpack(int(cache.get("harbour").frames[0, 0, 0])), (0, 0, 206))
+            self.assertEqual(unpack(int(cache.get("harbour").frames[0, 0, 0])), (0, 0, 198))
 
     def test_gif_export_round_trip(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -457,10 +626,11 @@ class WeatherTests(unittest.TestCase):
         black = np.zeros((108, 192), np.uint16)
         drops = pf.Precipitation(192, 108)
         for weather in (pf.Weather(rain=1, wind=.5), pf.Weather(snow=1)):
-            first, later = (drops.draw(black, seconds, weather, pf.Light(*DAY)) for seconds in (0, .125))
+            first, later = black.copy(), black.copy()
+            drops.draw(first, 0, weather, pf.Light(*DAY))
+            drops.draw(later, .125, weather, pf.Light(*DAY))
             self.assertGreater((first > 0).mean(), .01)
             self.assertFalse((first == later).all())  # it moves
-            self.assertFalse(black.any())             # the decoded frame is left alone
 
     def test_lightning_flickers_now_and_then(self):
         flashes = [pf.lightning(tick/8) for tick in range(8*120)]
