@@ -502,6 +502,29 @@ class WholeFrameTests(unittest.TestCase):
         self.assertGreater(len(set(shades)), 3)
         self.assertIn(shades, (sorted(shades), sorted(shades)[::-1]))  # no jump back
 
+    def test_a_scene_asked_for_comes_on_as_a_still_and_moves_once_its_loop_is_there(self):
+        shades = [Image.new("RGB", (64, 36), (shade, shade, shade)) for shade in (80, 120, 160, 200)]
+        shades[0].save(self.folder/"lantern.gif", save_all=True, append_images=shades[1:], duration=250, loop=0)
+        self.frame.pictures.scan()
+        go, decode = threading.Event(), pf.decode_loop
+
+        def slow(*arguments, **options):
+            if "wanted" in options:  # the whole loop, not only its first frame
+                go.wait(10)
+            return decode(*arguments, **options)
+        with patch.object(pf, "decode_loop", slow):
+            self.frame.control.say("show the lantern")
+            self.play(1)
+            time.sleep(.3)
+            self.play(12)
+            self.assertEqual((self.status.scene, len(self.frame.loop.frames)), ("lantern", 1))
+            self.assertEqual(len(self.play(4)), 0)
+            go.set()
+            time.sleep(.3)
+            self.play(5)
+        self.assertEqual((self.status.scene, len(self.frame.loop.frames)), ("lantern", 4))
+        self.assertGreater(len({int(image[0, 0]) for image in self.play(2)}), 3)
+
     def test_the_last_request_wins_and_only_one_scene_is_decoded_at_a_time(self):
         running, most, decode = [0], [0], pf.decode_loop
 

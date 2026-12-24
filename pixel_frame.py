@@ -1088,6 +1088,7 @@ class LoopCache:
     def __init__(self, pictures: Pictures, size: tuple[int, int]):
         self.pictures, self.size = pictures, size
         self.loops: dict[tuple, Loop] = {}
+        self.stills: dict[tuple, Loop] = {}  # the first frame of the loop that was begun last
         self.failed: list[tuple] = []  # (name, version, why) of files that cannot be shown
         self.resting: dict[tuple, float] = {}  # when to try again
         self.wanted: tuple | None = None
@@ -1100,6 +1101,10 @@ class LoopCache:
     def get(self, name: str) -> Loop | None:
         """The decoded loop, if it is there."""
         return self.loops.get(self.key(name))
+
+    def still(self, name: str) -> Loop | None:
+        """Its first frame, which is there long before the loop."""
+        return self.stills.get(self.key(name))
 
     def preview(self, name: str) -> Loop:
         """Something to show at once, when nothing is on the screen: its first frame, or black."""
@@ -1135,6 +1140,8 @@ class LoopCache:
                     self.wanted = self.worker = None
                     return
             try:
+                if key not in self.stills:
+                    self.stills = {key: decode_loop(key[0], key[1][0], self.size, 1)}
                 loop = decode_loop(key[0], key[1][0], self.size, wanted=lambda: self.wanted == key)
             except Cancelled:
                 continue
@@ -1464,20 +1471,22 @@ class Frame:
         due, after, remaining = self.programme.at(now)
         if self.old is not None and tick - self.changed >= self.settings.crossfade:
             self.old = None
-        ready = cache.get(due)
+        ready, still = cache.get(due), cache.still(due)
+        # A scene asked for comes on as a still, and moves as soon as its loop is there.
+        coming = ready or (still if due != self.shown else None)
         if self.loop is None:
             self.shown, self.loop = due, ready or cache.preview(due)
             print(f"{time.strftime('%H:%M')} {due}", flush=True)
-        elif ready is not None and ready is not self.loop and self.old is None:
+        elif coming is not None and coming is not self.loop and self.old is None:
             if self.settings.crossfade:
                 self.old, self.changed = self.loop, tick
             if due != self.shown:
                 print(f"{time.strftime('%H:%M')} {due}", flush=True)
-            self.shown, self.loop = due, ready
+            self.shown, self.loop = due, coming
         # Two loops in memory at most: the one on the wall, with either the one it fades from or the one to come.
         if ready is None:
             cache.keep({self.shown})
-            cache.decode(due if self.old is None else None)
+            cache.decode(due if self.old is None or self.loop is still else None)
         else:
             soon = remaining < max(PRELOAD, self.settings.crossfade) and self.old is None
             cache.keep({due, after} if soon else {due})
