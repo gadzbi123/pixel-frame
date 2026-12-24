@@ -144,6 +144,7 @@ export async function film(scene) {
   await scene.prepare?.(renderer);
   const wanted = only === null ? [...Array(frames).keys()] : only.split(',').map(Number);
   for (const frame of wanted) {
+    await fetch('/turn');  // others draw on the same chip
     renderer.setRenderTarget(sum);
     renderer.setClearColor(0, 0);
     renderer.clear();

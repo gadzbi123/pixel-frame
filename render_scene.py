@@ -25,12 +25,15 @@ class Studio(http.server.ThreadingHTTPServer):
 
     def __init__(self, take):
         super().__init__(("127.0.0.1", 0), Handler)
-        self.take, self.done, self.error = take, threading.Event(), ""
+        self.take, self.turn, self.done, self.error = take, None, threading.Event(), ""
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
+        if path == "/turn":
+            self.server.turn()
+            return self.answer(200)
         root, name = next(((CACHE/folder, path[len(start):]) for start, folder in (("/three/", "package"), ("/noise/", "noise"))
                            if path.startswith(start)), (HERE/"scenes3d", path[1:]))
         file = (root/name).resolve()
@@ -86,24 +89,15 @@ def render(scene: str, take, width: int, height: int, frames: int, samples: int,
     address = (f"http://127.0.0.1:{studio.server_port}/{scene}.html?width={width}&height={height}"
                f"&frames={frames}&samples={samples}&only={','.join(map(str, only))}")
     words, environment = browser()
-    # There is one graphics chip, so one draws at a time. Between two frames others get their turn.
-    turn = open(CACHE/"lock", "w")
-    try:
-        fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        print("waiting for another render", flush=True)
-        fcntl.flock(turn, fcntl.LOCK_EX)
-        print("drawing", flush=True)
+    # There is one graphics chip, so one draws at a time. The page asks for it before each frame, and handing
+    # the frame over gives it back.
+    chip = open(CACHE/"lock", "w")
 
-    def share(index, body):
-        fcntl.flock(turn, fcntl.LOCK_UN)
+    def give_back(index, body):
+        fcntl.flock(chip, fcntl.LOCK_UN)
         take(index, body)
-        left.remove(index)
         time.sleep(.05)
-        if left:
-            fcntl.flock(turn, fcntl.LOCK_EX)
-    left = set(only)
-    studio.take = share
+    studio.turn, studio.take = lambda: fcntl.flock(chip, fcntl.LOCK_EX), give_back
     with tempfile.TemporaryDirectory() as profile, tempfile.TemporaryFile() as log:
         process = subprocess.Popen(words + [f"--user-data-dir={profile}", "--remote-debugging-port=0", address],
                                    env=environment, stdout=log, stderr=log)
@@ -117,7 +111,7 @@ def render(scene: str, take, width: int, height: int, frames: int, samples: int,
             process.terminate()
             process.wait(20)
             studio.shutdown()
-            turn.close()
+            chip.close()
         if studio.error:
             log.seek(0)
             raise RuntimeError(f"{studio.error}\n{log.read().decode(errors='replace')[-3000:]}")
