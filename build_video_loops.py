@@ -14,7 +14,8 @@ What clips.json can say about a clip, apart from where it came from:
   look          ffmpeg filters for its colours
   slow          2 plays it at half speed, for footage of 48 frames a second or more
   steady        true takes out a small drift of the camera
-  back          true plays it forwards, then backwards, for motion that cannot melt
+  back          for motion that cannot melt: plays it forwards, then backwards. "turn" turns round at once, as
+                boats on their moorings do; "ease" slows down to it, for light that comes and goes
   night         true if it is a night scene, which the player must not darken
   weather       "own" if the player must not add rain or snow
 """
@@ -165,54 +166,72 @@ def encoder(path: Path, rate: Fraction) -> subprocess.Popen:
          "-movflags", "+faststart", str(path)], stdin=subprocess.PIPE)
 
 
+def shown(path: Path, clip: dict, rate: Fraction, count: int, first: int = 0, grey: np.ndarray | None = None):
+    """Frames at the size of the screen, without the drift of the camera if the clip asks for that."""
+    if not clip.get("steady"):
+        yield from read(path, clip, rate, (WIDTH, HEIGHT), count, first)
+        return
+    size = round(WIDTH*SPARE/2)*2, round(HEIGHT*SPARE/2)*2
+    if grey is None:
+        grey = np.stack(list(read(path, clip, rate, (480, 270), count, first, grey=True)))
+    grow = size[0]/480  # from the small grey frame to the large one, then to the middle of the picture
+    for frame, matrix in zip(read(path, clip, rate, size, count, first), drift(grey)):
+        matrix[:, 2] = matrix[:, 2]*grow - (size[0] - WIDTH)/2*np.array([1, 0]) - (size[1] - HEIGHT)/2*np.array([0, 1])
+        yield lay(frame, matrix, (WIDTH, HEIGHT))
+
+
+def melted(path: Path, clip: dict, rate: Fraction, playing: Fraction):
+    """The frames of a loop whose end melts into the frames before its start."""
+    fade = max(2, round(clip.get("fade", 1.5)*playing))
+    most = min(MOST_FRAMES, round(clip.get("seconds", 12)*playing))
+    grey = np.stack(list(read(path, clip, rate, (480, 270), grey=True)))
+    first, length, gap = best_loop(grey[:, ::2, ::2].astype(np.int16), most, fade)
+    print(f"  from {clip['start'] + first/float(rate):.1f} s, ends differ by {gap:.1f}", flush=True)
+    head = []
+    for index, frame in enumerate(shown(path, clip, rate, length + fade, first, grey[first:first + length + fade])):
+        if index < fade:
+            head.append(frame)
+            continue
+        if index >= length:
+            amount = (index - length + 1)/(fade + 1)
+            frame = melt(frame, head[index - length], amount*amount*(3 - 2*amount))
+        yield frame
+
+
+def there_and_back(path: Path, clip: dict, rate: Fraction, playing: Fraction):
+    """The frames of a stretch, forwards and then backwards."""
+    half = min(MOST_FRAMES, round(clip.get("seconds", 12)*playing))//2
+    last = int((clip["end"] - clip["start"])*rate) - 2
+    if clip["back"] == "ease":
+        places = [(1 - math.cos(math.pi*k/half))/2*last for k in range(half + 1)]
+    else:
+        places = list(range(min(half, last) + 1))
+    made, before = [], None
+    for index, frame in enumerate(shown(path, clip, rate, last + 2)):
+        while before is not None and len(made) < len(places) and places[len(made)] < index:
+            part = places[len(made)] - (index - 1)
+            made.append(tuple(cv2.addWeighted(a, 1 - part, b, part, 0) for a, b in zip(before, frame)) if part else before)
+            yield made[-1]
+        before = frame
+    yield from made[-2:0:-1]
+
+
 def build(scene: str, clip: dict) -> Path:
     path = footage(scene, clip)
     rate, playing = pace(path, clip)
-    fade = 0 if clip.get("back") else max(2, round(clip.get("fade", 1.5)*playing))
-    most = min(MOST_FRAMES, round(clip.get("seconds", 12)*playing))
-    grey = np.stack(list(read(path, clip, rate, (480, 270), grey=True)))
-    if clip.get("back"):
-        first, length, gap = 0, min(len(grey), most//2 + 1), 0.
-    else:
-        first, length, gap = best_loop(grey[:, ::2, ::2].astype(np.int16), most, fade)
-    size, moves = (WIDTH, HEIGHT), None
-    if clip.get("steady"):
-        size = (round(WIDTH*SPARE/2)*2, round(HEIGHT*SPARE/2)*2)
-        moves = drift(grey[first:first + length + fade])
-        # From the small grey frame to the large one, then to the middle of the picture.
-        grow = size[0]/480
-        for matrix in moves:
-            matrix[:, 2] = matrix[:, 2]*grow - (size[0] - WIDTH)/2*np.array([1, 0]) - (size[1] - HEIGHT)/2*np.array([0, 1])
     output = VIDEOS/f"{scene}.mp4"
     part = output.with_name(f".{scene}.part.mp4")
-    process = encoder(part, playing)
-    head, written = [], 0
-
-    def write(planes):
-        for plane in planes:
+    process, written = encoder(part, playing), 0
+    for frame in (there_and_back if clip.get("back") else melted)(path, clip, rate, playing):
+        for plane in frame:
             process.stdin.write(plane.tobytes())
-    for index, frame in enumerate(read(path, clip, rate, size, length + fade, first)):
-        if moves is not None:
-            frame = lay(frame, moves[index], (WIDTH, HEIGHT))
-        if index < fade or clip.get("back"):
-            head.append(frame)
-            if index < fade:
-                continue
-        if index >= length:  # the loop ends by melting into the frames before the one it starts with
-            amount = (index - length + 1)/(fade + 1)
-            frame = melt(frame, head[index - length], amount*amount*(3 - 2*amount))
-        write(frame)
         written += 1
-    if clip.get("back"):
-        for frame in head[-2:0:-1]:
-            write(frame)
-            written += 1
     process.stdin.close()
-    if process.wait() or written < length:
-        raise SystemExit(f"{scene}: only {written} of {length} frames were made")
+    if process.wait() or written < 2*playing:
+        raise SystemExit(f"{scene}: only {written} frames were made")
     part.replace(output)
     print(f"{scene}: {written} frames, {written/float(playing):.1f} s at {float(playing):.4g} a second, "
-          f"from {clip['start'] + first/float(rate):.1f} s, ends differ by {gap:.1f}, {output.stat().st_size/1e6:.0f} MB", flush=True)
+          f"{output.stat().st_size/1e6:.0f} MB", flush=True)
     return output
 
 

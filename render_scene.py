@@ -79,11 +79,12 @@ def browser() -> tuple[list[str], dict]:
             "--disable-gpu-watchdog", "--mute-audio"], environment
 
 
-def render(scene: str, take, width: int, height: int, frames: int, samples: int, only: str | None, patience: float) -> None:
+def render(scene: str, take, width: int, height: int, frames: int, samples: int, only: list[int], patience: float) -> None:
+    """Hands each frame in only to take(index, pixels). Raises RuntimeError if the browser or the chip gives up."""
     studio = Studio(take)
     threading.Thread(target=studio.serve_forever, daemon=True).start()
     address = (f"http://127.0.0.1:{studio.server_port}/{scene}.html?width={width}&height={height}"
-               f"&frames={frames}&samples={samples}" + (f"&only={only}" if only else ""))
+               f"&frames={frames}&samples={samples}&only={','.join(map(str, only))}")
     words, environment = browser()
     # There is one graphics chip, so one draws at a time. Between two frames others get their turn.
     turn = open(CACHE/"lock", "w")
@@ -97,8 +98,11 @@ def render(scene: str, take, width: int, height: int, frames: int, samples: int,
     def share(index, body):
         fcntl.flock(turn, fcntl.LOCK_UN)
         take(index, body)
+        left.remove(index)
         time.sleep(.05)
-        fcntl.flock(turn, fcntl.LOCK_EX)
+        if left:
+            fcntl.flock(turn, fcntl.LOCK_EX)
+    left = set(only)
     studio.take = share
     with tempfile.TemporaryDirectory() as profile, tempfile.TemporaryFile() as log:
         process = subprocess.Popen(words + [f"--user-data-dir={profile}", "--remote-debugging-port=0", address],
@@ -108,14 +112,15 @@ def render(scene: str, take, width: int, height: int, frames: int, samples: int,
             while not studio.done.wait(1):
                 if process.poll() is not None or time.monotonic() > until:
                     log.seek(0)
-                    sys.exit(f"the browser gave up or took too long\n{log.read().decode(errors='replace')[-1500:]}")
+                    raise RuntimeError(f"the browser gave up or took too long\n{log.read().decode(errors='replace')[-1500:]}")
         finally:
             process.terminate()
             process.wait(20)
             studio.shutdown()
+            turn.close()
         if studio.error:
             log.seek(0)
-            sys.exit(f"{studio.error}\n{log.read().decode(errors='replace')[-3000:]}")
+            raise RuntimeError(f"{studio.error}\n{log.read().decode(errors='replace')[-3000:]}")
 
 
 def main() -> None:
@@ -138,7 +143,7 @@ def main() -> None:
             Image.frombytes("RGBA", (width, height), body).transpose(Image.Transpose.FLIP_TOP_BOTTOM).convert("RGB").save(
                 output.with_name(f"{output.stem}-{index}.png"))
             print(f"frame {index} after {time.monotonic() - started:.1f} s", flush=True)
-        return render(options.scene, keep, width, height, options.frames, options.samples, options.still, 600)
+        return render(options.scene, keep, width, height, options.frames, options.samples, [int(one) for one in options.still.split(",")], 600)
 
     part = output.with_name(f".{output.stem}.part.mp4")
     encoder = subprocess.Popen(
@@ -147,12 +152,23 @@ def main() -> None:
          "-crf", "15", "-g", "300", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
          "-movflags", "+faststart", str(part)], stdin=subprocess.PIPE)
 
+    finished = failures = 0
+
     def add(index, body):
+        nonlocal finished, failures
         encoder.stdin.write(body)
+        finished, failures = index + 1, 0
         if index % 24 == 23:
             print(f"{index + 1}/{options.frames} after {(time.monotonic() - started)/60:.1f} min", flush=True)
     try:
-        render(options.scene, add, width, height, options.frames, options.samples, None, 6*3600)
+        while finished < options.frames:
+            try:
+                render(options.scene, add, width, height, options.frames, options.samples, list(range(finished, options.frames)), 12*3600)
+            except RuntimeError as error:  # another program can take the graphics chip down, and this one with it
+                failures += 1
+                if failures == 3:
+                    raise
+                print(f"goes on from frame {finished}: {str(error).splitlines()[0]}", flush=True)
         encoder.stdin.close()
         if encoder.wait():
             sys.exit("ffmpeg failed")
@@ -163,4 +179,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except RuntimeError as error:
+        sys.exit(str(error))

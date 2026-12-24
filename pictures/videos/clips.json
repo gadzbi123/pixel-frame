@@ -82,8 +82,9 @@
     "author": "Mixkit",
     "licence": "Mixkit Stock Video Free License",
     "page": "https://mixkit.co/free-stock-video/a-lot-of-sailboats-of-a-port-4378/",
-    "start": 3.6,
-    "end": 14.6
+    "start": 4.2,
+    "end": 9.95,
+    "back": "turn"
   },
   "jungle": {
     "title": "Lush green mountains beneath misty skies",
@@ -100,7 +101,10 @@
     "licence": "Mixkit Stock Video Free License",
     "page": "https://mixkit.co/free-stock-video/dunes-in-the-sahara-desert-4149/",
     "start": 0,
-    "end": 11.3
+    "end": 8.5,
+    "slow": 2,
+    "seconds": 20,
+    "back": "ease"
   },
   "mesa": {
     "title": "Time-lapse of Clouds over the Canyon - November 20, 2025",
@@ -116,10 +120,11 @@
     "author": "Addshore",
     "licence": "CC BY-SA 4.0",
     "page": "https://commons.wikimedia.org/wiki/File:Nairobi_National_Park_(August_2025)_Giraffe_eating.webm",
-    "start": 24,
-    "end": 44,
+    "start": 27,
+    "end": 32.1,
     "crop": "3532:1988:150:0",
     "look": "eq=contrast=1.12:saturation=1.15:gamma=.95",
-    "steady": true
+    "steady": true,
+    "back": "turn"
   }
 }

@@ -206,9 +206,10 @@ download each clip from its page as `~/.cache/pixel-frame/footage/<scene>.mp4`, 
 
 `build_video_loops.py` scales 4K footage down to the screen, finds the stretch
 whose end looks most like its start, and melts the one into the other. Where a
-plain crossfade would blur water and leaves, it keeps their texture. It can also
-take out a slight drift of the camera. The options are described at the top of
-the file. The running frame picks up each finished loop by itself.
+plain crossfade would blur water and leaves, it keeps their texture. Swinging
+boats and moving sunlight cannot melt: those clips play forwards and then
+backwards. It can also take out a slight drift of the camera. The options are
+described at the top of the file. The running frame picks up each finished loop by itself.
 
 ## Rendered scenes
 
@@ -218,12 +219,22 @@ only plays a video and needs no browser:
 
 ```bash
 python3 render_scene.py balloons --still 0 --size 960x540   # one picture, in seconds
-python3 render_scene.py balloons                            # the loop, in about an hour on a Pi 4
+python3 render_scene.py balloons                            # the loop, in about two hours on a Pi 4
 ```
 
 Each page in `scenes3d/` is one scene. `kit.js` has what they share: ground,
-water that mirrors the world, waves, trees, grass, haze and clouds. `stage.js`
-gathers several pictures into each frame, for motion blur and smooth edges.
+water that mirrors the world, waves, stones, trees, grass, haze and clouds.
+`stage.js` gathers several pictures into each frame, for motion blur and smooth
+edges. `light.js` lights them all in the same way:
+
+- The sun is a directional light. Shadow maps give sharp shadows close by.
+- A distance field gives the soft ones: far shadows, those of lamps, and the
+  darkening where things meet the ground.
+- Clouds shade the land as they drift over it.
+- Ground close to the camera is moved by its own relief; further on, the view
+  walks into the relief (parallax occlusion).
+- Leaves, grass, snow, cloth and wave crests let light through.
+
 Time runs from 0 to 1 and starts over, and everything that moves is back where
 it began, so the loops have no seam and need no crossfade.
 

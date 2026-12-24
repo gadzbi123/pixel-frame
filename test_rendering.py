@@ -246,7 +246,6 @@ class PlaylistTests(unittest.TestCase):
             for start_scene, new in ((None, []), ("christmas", []), (None, ["pond", "woodland"])):
                 programme = pf.Programme(pf.SCENES, 720, start_scene, now)
                 programme.show_next(new, now)
-                programme.hurry(now + 5, 3)
                 for offset in range(0, 3600, 97):
                     _, upcoming, remaining = programme.at(now+offset)
                     after = copy.deepcopy(programme).at(now+offset+remaining+.01)[0]
