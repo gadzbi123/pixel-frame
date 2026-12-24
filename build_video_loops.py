@@ -218,9 +218,9 @@ def build(scene: str, clip: dict) -> Path:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Make seamless loops from footage")
-    parser.add_argument("scenes", nargs="*", help="default: every scene in clips.json")
+    parser.add_argument("scenes", nargs="*", help="default: every filmed scene in clips.json")
     arguments = parser.parse_args()
     clips = json.loads(CLIPS.read_text())
     cv2.setNumThreads(3)
-    for scene in arguments.scenes or clips:
+    for scene in arguments.scenes or [scene for scene, clip in clips.items() if "page" in clip]:
         build(scene, clips[scene])

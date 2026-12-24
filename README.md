@@ -1,7 +1,7 @@
 # Pixel Frame
 
 Living landscapes for a Raspberry Pi picture frame: 22 scenes play as seamless
-1920×1080 loops, filmed or painted, lit for the time of day and the weather
+1920×1080 loops, filmed, rendered or painted, lit for the time of day and the weather
 outside. They are drawn straight to the Linux console, without a desktop or a
 browser. Type on its keyboard, or talk to it from a phone, to change the picture.
 
@@ -69,6 +69,11 @@ Anything else, such as `something calm with water`, goes to Claude if the
 needs the `codex` command. Both send only the request, the scene names and what
 is on the frame. Everything else in the table works without a network.
 
+Painting needs `codex`, signed in, and bubblewrap (`sudo apt install bubblewrap`).
+Codex runs in a box that shows it the request and an empty folder, but none of
+your files. If it cannot paint, for example because its usage limit is reached,
+the frame and the page say why.
+
 ### From a phone
 
 The frame can serve a page with the same requests, buttons, a live view and a
@@ -90,9 +95,10 @@ To take the page away again: `sudo tailscale serve --https=8443 off`.
 
 ## What you see
 
-**Filmed or painted.** A video in `pictures/videos/` is shown instead of the
-painting with the same name. Delete the video and the painting comes back. The
-videos are not in this repository; see [Filmed scenes](#filmed-scenes).
+**Filmed, rendered or painted.** A video in `pictures/videos/` is shown instead
+of the painting with the same name. Delete the video and the painting comes
+back. The videos are not in this repository: see [Filmed scenes](#filmed-scenes)
+and [Rendered scenes](#rendered-scenes) for how to make them.
 
 **Day and night.** Night is from 23:00 to 07:00; the rest of the day a scene is
 shown as painted. At 23:00 the picture turns golden and night falls over 15
@@ -168,7 +174,8 @@ its hard edges.
 
 There is no need to restart the frame: it looks in `pictures/` every five
 seconds. A new picture fades in about fifteen seconds after it finishes copying
-and stays for a full slot, and then the playlist carries on. A replaced picture
+and stays for a full slot, and then the playlist carries on. If you asked the
+frame to stay on a scene, new pictures wait for the playlist. A replaced picture
 or glow mask comes on the same way, and a deleted picture leaves the playlist.
 From another computer:
 
@@ -202,6 +209,34 @@ whose end looks most like its start, and melts the one into the other. Where a
 plain crossfade would blur water and leaves, it keeps their texture. It can also
 take out a slight drift of the camera. The options are described at the top of
 the file. The running frame picks up each finished loop by itself.
+
+## Rendered scenes
+
+Some scenes are too wild for a camera on a tripod. Those are built in
+[three.js](https://threejs.org) and rendered once into a loop, so the frame
+only plays a video and needs no browser:
+
+```bash
+python3 render_scene.py balloons --still 0 --size 960x540   # one picture, in seconds
+python3 render_scene.py balloons                            # the loop, in about an hour on a Pi 4
+```
+
+Each page in `scenes3d/` is one scene. `kit.js` has what they share: ground,
+water that mirrors the world, waves, trees, grass, haze and clouds. `stage.js`
+gathers several pictures into each frame, for motion blur and smooth edges.
+Time runs from 0 to 1 and starts over, and everything that moves is back where
+it began, so the loops have no seam and need no crossfade.
+
+Rendering needs ffmpeg, a headless Chromium and three.js, and uses the Pi's
+graphics chip:
+
+```bash
+npx playwright install chromium-headless-shell
+mkdir -p ~/.cache/pixel-frame/three && cd ~/.cache/pixel-frame/three
+npm pack three && tar xf three-*.tgz && rm three-*.tgz
+cd -
+sudo apt install libegl1 libgles2   # if the system has no desktop
+```
 
 ## Share a scene
 

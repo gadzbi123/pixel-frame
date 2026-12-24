@@ -1,0 +1,27 @@
+{
+  "seaside": {
+    "title": "Relaxing 3 Hour Video of a Waterfall on an Ocean Beach at Sunset",
+    "author": "MoneySavingVideos",
+    "licence": "CC BY 3.0",
+    "page": "https://commons.wikimedia.org/wiki/File:%E2%99%A5%E2%99%A5_Relaxing_3_Hour_Video_of_a_Waterfall_on_an_Ocean_Beach_at_Sunset.webm",
+    "start": 7,
+    "end": 59
+  },
+  "reef": {
+    "title": "Akwarium morskie - zoo w Warszawie",
+    "author": "Botev",
+    "licence": "CC BY-SA 4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Akwarium_morskie_-_zoo_w_Warszawie.ogg",
+    "start": 1,
+    "end": 14.2,
+    "steady": true,
+    "weather": "own"
+  },
+  "tornado": {
+    "rendered": "scenes3d/tornado.html",
+    "weather": "own"
+  },
+  "balloons": {
+    "rendered": "scenes3d/balloons.html"
+  }
+}
