@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>balloons</title>
+<style>html, body { margin: 0; background: #000 }</style>
+<script type="importmap">{"imports": {"three": "/three/build/three.module.js"}}</script>
+<script type="module">
+// Hot-air balloons over a mountain lake, soon after sunrise. The nearest hangs low above the water.
+import { THREE, width, height } from './stage.js';
+import { studio, waves, relief } from './kit.js';
+
+const camera = new THREE.PerspectiveCamera(42, width/height, .3, 60000);
+camera.position.set(0, 3.2, 0);
+camera.rotation.set(.115, 0, 0, 'YXZ');
+
+const { next, paint, add, solid, grass, firs, land, water, shoot } = await studio({
+  camera, sun: [-.80, .235, -.50],  // over the left shoulder of the mountains
+  air: `
+const vec3 SUNLIGHT = vec3(1., .72, .45)*7.5;
+const vec3 SHADE = vec3(.13, .17, .25);
+const float FAR = 15000.;
+float open(vec3 at) { return 1.; }
+vec3 sky(vec3 way) {
+  float up = max(way.y, 0.), toward = max(dot(way, sun), 0.);
+  vec3 c = mix(vec3(.80, .60, .46), vec3(.34, .47, .66), smoothstep(0., .16, up));
+  c = mix(c, vec3(.10, .20, .42), smoothstep(.10, .75, up));
+  c += vec3(1., .58, .28)*(.55*pow(toward, 7.) + 1.3*pow(toward, 60.))*exp(-up*2.2);
+  return c;
+}` });
+
+// Mist on the lake and thin high clouds. Both drift by whole repeats of the noise.
+const BEHIND = `
+vec3 behind(vec3 way, float dither) {
+  vec3 c = sky(way);
+  c += SUNLIGHT*6.*smoothstep(.99975, .99995, dot(way, sun));
+  if (way.y > .015) {
+    vec2 p = way.xz/(way.y + .10);
+    float a = textureLod(noise, vec3(p.x*.16 + .3, p.y*.42, .2 + .05*sin(TURN*time)), 0.).r;
+    float b = textureLod(noise, vec3(p.x*.55 + a*.4, p.y*1.7, .6 + .05*cos(TURN*time)), 0.).b;
+    float veil = smoothstep(.50, .86, a*.75 + b*.32)*smoothstep(.015, .12, way.y);
+    vec3 lit_ = mix(vec3(.62, .52, .52), vec3(1.5, 1.02, .72), .35 + .65*pow(max(dot(way, sun), 0.), 2.));
+    c = mix(c, lit_, veil*.75);
+  }
+  return c;
+}`;
+
+const crest = relief(4, { octaves: 9, ridges: .85, fade: .48 }), roll = relief(9, { octaves: 7, fade: .5 });
+const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a)/(b - a))); return t*t*(3 - 2*t); };
+const ground = (x, z) => {
+  const d = Math.hypot(x, z), far = -z;
+  const near = smooth(26, 9, d + 6*roll(x*.05, z*.05));                       // the bank in front
+  const side = smooth(260, 900, Math.abs(x + 120*roll(z*.0012, 3)) - far*.12)*smooth(150, 700, d);
+  const end = smooth(3400, 6000, far + 700*roll(x*.0007, 7));
+  const hills = (60 + 230*(.5 + .5*roll(x*.0011, z*.0011)))*Math.max(side, end);
+  const peaks = smooth(5200, 12500, far + 1500*roll(x*.0003, 1))*(1150 + 2100*(.5 + .5*crest(x*.00016 + 3.1, z*.00016)));
+  return -4 + near*4.9 + .25*near*roll(x*.35, z*.35) + hills + peaks + (d > 300 ? 9*roll(x*.012, z*.012)*Math.max(side, end) : 0);
+};
+land({ height: ground, from: 1.2, to: 24000, fan: 1.7, rows: 900, columns: 1000, tint: `
+vec3 tint(vec3 at, inout vec3 normal, float far) {
+  vec4 a = texture(noise, at*.0007), b = texture(noise, at*.004, -1.), c = texture(noise, at*.03, -1.), d = texture(noise, at*.4, -1.);
+  float steep = 1. - normal.y;
+  normal = normalize(normal + (vec3(b.r, 0., b.b) - vec3(.5, 0., .5))*.55*smoothstep(400., 3000., at.y + 400.) + (vec3(c.r, 0., c.b) - vec3(.5, 0., .5))*.4);
+  vec3 rock = mix(vec3(.20, .17, .15), vec3(.34, .30, .27), b.r);
+  vec3 wood = mix(vec3(.018, .034, .016), vec3(.055, .075, .022), c.g)*(.6 + .8*d.a);
+  vec3 meadow = mix(vec3(.10, .13, .035), vec3(.19, .18, .055), b.g);
+  vec3 low = mix(wood, meadow, smoothstep(.50, .60, a.r + .25*(b.r - .5))*smoothstep(.30, .10, steep));
+  float line = 780. + 420.*(b.r - .5) + 300.*(a.r - .5);
+  vec3 c0 = mix(low, rock, max(smoothstep(line - 160., line + 160., at.y), smoothstep(.34, .55, steep)*smoothstep(80., 300., at.y)));
+  float snow = smoothstep(1500., 2050., at.y + 700.*(b.r - .5) - 900.*(steep - .35));
+  c0 = mix(c0, vec3(.80, .82, .86), snow);
+  if (far < 60.) c0 = mix(vec3(.05, .055, .02), vec3(.10, .085, .045), c.r)*(.5 + d.r);
+  return c0;
+}` });
+
+water({ waves: waves({ height: .017, from: 7, to: 34, wind: .6, spread: 2.2, count: 40 }), deep: [.006, .022, .03], clear: [.01, .03, .03], fan: 1.7, gloss: 900 });
+
+{ // woods on the slopes, thinning out upwards
+  const list = [], patch = relief(21, { octaves: 4 });
+  while (list.length < 7000) {
+    const d = 330*Math.pow(3400/330, next()), a = (next() - .5)*1.6, x = Math.sin(a)*d, z = -Math.cos(a)*d, y = ground(x, z);
+    if (y < 2 || y > 420 || patch(x*.004, z*.004) < .02 + y*.0006) continue;
+    list.push([x, y - .5, z, 13 + 15*next()]);
+  }
+  firs(list, { boughs: 44 });
+}
+
+// Mist: flat veils above the lake, denser far out.
+for (let i = 0; i < 7; i++) {
+  const z = -420 - i*430 - i*i*36, wide = 1900 + 900*i, tall = 26 + 9*i;
+  add(new THREE.PlaneGeometry(wide*2, tall, 1, 1).translate(0, tall/2 - 1, z), paint(
+    'out vec3 at; out vec2 uv1; void main() { at = position; uv1 = uv; gl_Position = projectionMatrix*viewMatrix*vec4(position, 1.); }',
+    `in vec3 at; in vec2 uv1; out vec4 color; uniform float n;
+     void main() {
+       if (mirrored) discard;
+       float a = texture(noise, vec3(at.x*.0011 + n*.37, uv1.y*.30, n*.21 + time)).r, b = texture(noise, vec3(at.x*.0042 + n*.7, uv1.y*.8 + time, n*.5)).g;
+       float veil = smoothstep(.36, .72, a*.8 + b*.35 - uv1.y*.34)*smoothstep(1., .35, uv1.y)*smoothstep(0., .06, uv1.y);
+       vec3 way = normalize(at - eye);
+       vec3 c = mix(vec3(.50, .50, .56), vec3(1.35, .92, .62), .25 + .75*pow(max(dot(way, sun), 0.), 3.));
+       color = vec4(haze(c, way, -at.z), veil*.60);
+     }`, { transparent: true, depthWrite: false, uniforms: { n: { value: i } } })).renderOrder = 10 + 7 - i;
+}
+
+// Balloons -----------------------------------------------------------------------
+
+const PATTERNS = {
+  rainbow: 'vec3 dye(float a, float y) { float s = floor(fract(a)*24. + 12.*floor(0.)); float k = mod(s, 6.); vec3 c = k < 1. ? vec3(.62,.03,.03) : k < 2. ? vec3(.85,.28,.02) : k < 3. ? vec3(.88,.62,.04) : k < 4. ? vec3(.06,.36,.10) : k < 5. ? vec3(.02,.14,.50) : vec3(.24,.04,.34); return c; }',
+  waves: 'vec3 dye(float a, float y) { float z = abs(fract(a*12.) - .5)*2.; float s = mod(floor(y*9. + z*.9), 3.); return s < 1. ? vec3(.80,.10,.03) : s < 2. ? vec3(.90,.70,.42) : vec3(.86,.38,.03); }',
+  checks: 'vec3 dye(float a, float y) { float s = mod(floor(a*16.) + floor(y*10.), 2.); return s < 1. ? vec3(.58,.04,.05) : vec3(.86,.82,.74); }',
+  blue: 'vec3 dye(float a, float y) { float s = mod(floor(a*12.), 2.); vec3 c = s < 1. ? vec3(.02,.10,.36) : vec3(.03,.28,.52); return abs(y - .52) < .07 ? vec3(.88,.80,.58) : c; }',
+  sun: 'vec3 dye(float a, float y) { return mix(vec3(.78,.10,.02), vec3(.92,.62,.05), smoothstep(.25,.85, y + .06*step(.5, fract(a*12.)))); }',
+  green: 'vec3 dye(float a, float y) { float s = mod(floor(a*20. + y*5.), 4.); return s < 1. ? vec3(.88,.82,.66) : s < 2. ? vec3(.03,.26,.18) : s < 3. ? vec3(.10,.42,.24) : vec3(.86,.55,.05); }',
+};
+const profile = (() => {  // an upside-down drop, mouth at the bottom: 1 is the full height
+  const points = [];
+  for (let i = 0; i <= 80; i++) {
+    const t = i/80, y = 1 - Math.cos(t*Math.PI*.5)*1, a = t*Math.PI;
+    const round = Math.sin(Math.min(1, t*1.0)*Math.PI*.5);
+    const h = t, top = Math.sqrt(Math.max(0, 1 - ((h - .60)/.40)**2)), low = .10 + .90*Math.sin(Math.min(1, h/.60)*Math.PI/2)**1.25;
+    points.push(new THREE.Vector2((h > .60 ? top : low)*.43, h));
+  }
+  return points;
+})();
+const bag = new THREE.LatheGeometry(profile, 192);
+const balloon = (pattern, [x, y, z], size, { phase = 0, turnBy = 0, flame = 0 }) => {
+  const group = [], tall = size;
+  const cloth = add(bag, paint(`
+    out vec3 at, normal_; out vec2 place;
+    uniform float tall;
+    void main() {
+      float a = atan(position.z, position.x), rib = abs(sin(a*12.));     // the cloth swells between its tapes
+      float puff = 1. + .022*(rib - .6)*smoothstep(.04, .4, position.y)*smoothstep(1., .85, position.y);
+      vec3 q = vec3(position.x*puff, position.y, position.z*puff)*tall;
+      vec4 p = modelMatrix*vec4(q, 1.); at = p.xyz; place = vec2(a/TURN + .5, position.y);
+      vec3 across = vec3(-sin(a), 0., cos(a));
+      normal_ = mat3(modelMatrix)*normalize(normal - across*cos(a*12.)*sign(sin(a*12.))*.24*smoothstep(1., .8, position.y));
+      gl_Position = projectionMatrix*viewMatrix*p;
+    }`, `
+    ${PATTERNS[pattern]}
+    uniform float burn; in vec3 at, normal_; in vec2 place; out vec4 color;
+    void main() {
+      vec3 n = normalize(normal_), way = normalize(at - eye), c = dye(place.x, place.y);
+      float seam = 1. - .35*smoothstep(.035, .0, abs(fract(place.x*24.) - .5) - .46 + .0)*0., fold = texture(noise, vec3(place.x*6., place.y*2., .3)).b;
+      c *= .88 + .24*fold;
+      vec3 through = c*c*SUNLIGHT*.16*max(dot(-n, sun), 0.);              // sun through the cloth
+      float edge = pow(1. - max(dot(n, -way), 0.), 3.);
+      vec3 light = lit(c, n, at, 1.) + (through + c*burn*vec3(1., .5, .16)*(1.6 - 1.3*place.y) + SHADE*edge*.5)*exp(-length(at - eye)/FAR);
+      color = vec4(light, 1.);
+    }`, { uniforms: { tall: { value: tall }, burn: { value: 0 } } }));
+  group.push(cloth);
+  const wicker = tall*.052, hang = tall*.115;
+  group.push(solid(new THREE.BoxGeometry(wicker*1.35, wicker, wicker).translate(0, -hang - wicker/2, 0), [.17, .095, .04], { rough: .7 }));
+  group.push(solid(new THREE.BoxGeometry(wicker*1.45, wicker*.13, wicker*1.1).translate(0, -hang + .01, 0), [.10, .05, .02]));
+  for (const [i, j] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+    const a = new THREE.Vector3(i*wicker*.62, -hang, j*wicker*.45), b = new THREE.Vector3(i*tall*.034, tall*.01, j*tall*.034);
+    group.push(solid(new THREE.TubeGeometry(new THREE.LineCurve3(a, b), 1, Math.max(tall*.0009, .012), 4), [.06, .05, .045]));
+  }
+  for (const side of [-.35, 0, .4]) {  // the people on board, from here only heads and shoulders
+    group.push(solid(new THREE.SphereGeometry(wicker*.13, 10, 8).translate(side*wicker, -hang + wicker*.38, 0), [.20, .12, .08]));
+    group.push(solid(new THREE.CapsuleGeometry(wicker*.16, wicker*.22, 4, 8).translate(side*wicker, -hang + wicker*.12, 0), [.05 + .2*next(), .05, .07]));
+  }
+  const fire = add(new THREE.ConeGeometry(tall*.014, tall*.085, 12, 1, true).translate(0, -tall*.015, 0), paint(
+    'out vec2 uv1; void main() { uv1 = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.); }',
+    'uniform float burn; in vec2 uv1; out vec4 color; void main() { color = vec4(mix(vec3(2., 3., 7.), vec3(26., 11., 2.5), smoothstep(0., .4, uv1.y))*burn, burn*smoothstep(1., .3, uv1.y)); }',
+    { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, uniforms: { burn: { value: 0 } } }));
+  group.push(fire);
+  return time => {
+    const a = 2*Math.PI*(time + phase), up = Math.sin(a), burn = flame && Math.max(0, Math.sin(2*Math.PI*(time - flame)))**6;
+    for (const part of group) {
+      part.position.set(x + Math.sin(a + 1)*size*.045, y + up*size*.030, z + Math.cos(a)*size*.02);
+      part.rotation.set(Math.sin(a + .7)*.010, turnBy + Math.sin(a)*.05, Math.cos(a)*.012);
+    }
+    for (const part of [cloth, fire]) part.material.uniforms.burn.value = burn*(part === fire ? 1 : .55)*(.85 + .15*Math.sin(2*Math.PI*37*time));
+  };
+};
+const fleet = [
+  balloon('rainbow', [-34, 15, -118], 27, { phase: .10, turnBy: .4, flame: .18 }),
+  balloon('waves', [62, 62, -215], 26, { phase: .55, turnBy: 1.2, flame: .62 }),
+  balloon('checks', [-128, 128, -385], 27, { phase: .3, turnBy: .2 }),
+  balloon('blue', [18, 128, -520], 26, { phase: .8, turnBy: .9, flame: .40 }),
+  balloon('sun', [226, 62, -640], 27, { phase: .0, turnBy: 2.2 }),
+  balloon('green', [-330, 92, -900], 27, { phase: .65, turnBy: .1, flame: .85 }),
+  balloon('sun', [120, 330, -1150], 26, { phase: .45, turnBy: .5 }),
+  balloon('rainbow', [470, 255, -1300], 27, { phase: .22, turnBy: 1.5 }),
+  balloon('blue', [-190, 330, -1500], 27, { phase: .9, turnBy: .3 }),
+  balloon('checks', [340, 120, -1750], 27, { phase: .7, turnBy: 1.1 }),
+];
+
+// The bank in front: grass, a few reeds.
+grass({ count: 60000, from: 1.3, to: 26, fan: 1.7, tall: [.18, .5], wide: [.003, .006], ear: 0, wind: .16, lean: [.8, .3], ground, skip: (x, z) => ground(x, z) < .12,
+        tints: [[.03, .045, .012], [.09, .13, .03], [.22, .24, .07]] });
+grass({ count: 1500, from: 5, to: 24, fan: 1.7, tall: [.9, 1.7], wide: [.006, .011], ear: 0, wind: .10, lean: [.8, .3], ground, skip: (x, z) => ground(x, z) > .25 || ground(x, z) < -.5 || Math.abs(x) < 4,
+        tints: [[.04, .05, .015], [.13, .15, .04], [.26, .24, .09]] });
+
+shoot({ behind: BEHIND, exposure: 1.02, glow: .12, each: time => fleet.forEach(move => move(time)) });
+</script>

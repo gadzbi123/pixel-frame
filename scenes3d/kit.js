@@ -11,7 +11,7 @@ import { THREE, film, noiseTexture, pass, random, width, height } from './stage.
 
 const HEAD = `
 precision highp float; precision highp sampler3D;
-uniform sampler3D noise; uniform vec3 sun, eye; uniform float time, seed;
+uniform sampler3D noise; uniform vec3 sun, eye; uniform float time, seed, level; uniform bool mirrored;
 const float TURN = 6.2831853;
 mat2 turn(float a) { float s = sin(a), c = cos(a); return mat2(c, -s, s, c); }
 float dice(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)))*43758.5453); }
@@ -19,6 +19,7 @@ float dice(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)))*43758.5453)
 const LIT = `
 vec3 haze(vec3 color, vec3 way, float far) { return mix(sky(normalize(vec3(way.x, max(way.y, .01), way.z)))*.8, color, exp(-far/FAR)); }
 vec3 lit(vec3 tint, vec3 normal, vec3 at, float shadow) {
+  if (mirrored && at.y < level) discard;  // seen in the water, only what is above it counts
   vec3 way = normalize(at - eye);
   vec3 c = tint*(SUNLIGHT*max(dot(normal, sun), 0.)*.42*shadow*open(at) + SHADE*(1.3 + .7*normal.y));
   return haze(c, way, length(at - eye));
@@ -41,7 +42,7 @@ export function waves({ wind = 0, height: tall = .3, from = 3, to = 26, count = 
   list.forEach((w, i) => rows.push(`vec4(${[w[0], w[1], w[2]].map(v => v.toFixed(6)).join(',')},${(size[i]*tall/4/Math.sqrt(sum)).toFixed(6)})`));
   return `
 const vec4 WAVES[${count}] = vec4[](${rows.join(',\n')});
-// Moves the point at rest \`p\` with the water; \`slope\` is the way up. \`blur\`: metres that are too small to see.
+// Moves a point p of still water with the waves; slope is the way up. blur: metres that are too small to see.
 vec3 swell(vec2 p, float blur, out vec3 slope) {
   vec3 at = vec3(p.x, 0., p.y); vec2 tilt = vec2(0.); float pinch = 0.;
   for (int i = 0; i < ${count}; i++) {
@@ -56,10 +57,34 @@ vec3 swell(vec2 p, float blur, out vec3 slope) {
 }`;
 }
 
+// Uneven ground as a function of x and z, about -1 to 1. ridges: 0 for soft hills, 1 for sharp crests.
+export function relief(seed = 1, { octaves = 8, ridges = 0, fade = .5 } = {}) {
+  const next = random(seed), order = Uint8Array.from({ length: 512 }, () => 0), slopes = [];
+  const shuffled = [...Array(256).keys()].map(v => [next(), v]).sort((a, b) => a[0] - b[0]).map(p => p[1]);
+  for (let i = 0; i < 512; i++) order[i] = shuffled[i & 255];
+  for (let i = 0; i < 256; i++) { const a = next()*2*Math.PI; slopes.push([Math.cos(a), Math.sin(a)]); }
+  const one = (x, y) => {
+    const X = Math.floor(x), Y = Math.floor(y), fx = x - X, fy = y - Y, u = fx*fx*fx*(fx*(fx*6 - 15) + 10), v = fy*fy*fy*(fy*(fy*6 - 15) + 10);
+    const g = (i, j) => { const s = slopes[order[(X + i & 255) + order[Y + j & 255]]]; return s[0]*(fx - i) + s[1]*(fy - j); };
+    return ((g(0, 0)*(1 - u) + g(1, 0)*u)*(1 - v) + (g(0, 1)*(1 - u) + g(1, 1)*u)*v)*1.5;
+  };
+  return (x, z) => {
+    let sum = 0, size = 1, total = 0, carry = 1;
+    for (let i = 0; i < octaves; i++) {
+      let n = one(x + i*17.3, z - i*9.1);
+      if (ridges) { const sharp = (1 - Math.abs(n))**2*2 - 1; n += (sharp*carry - n)*ridges; carry = Math.min(1, Math.max(0, (sharp + 1)*.8)); }
+      sum += n*size; total += size; size *= fade;
+      [x, z] = [(x*.8 - z*.6)*2.03, (x*.6 + z*.8)*2.03];
+    }
+    return sum/total*1.4;
+  };
+}
+
 export async function studio({ air, sun, camera, scale = 3 }) {
   const world = new THREE.Scene(), next = random(11);
   const shared = { noise: { value: await noiseTexture() }, time: { value: 0 }, seed: { value: 0 },
-                   sun: { value: new THREE.Vector3(...sun).normalize() }, eye: { value: camera.position } };
+                   sun: { value: new THREE.Vector3(...sun).normalize() }, eye: { value: camera.position.clone() },
+                   level: { value: 0 }, mirrored: { value: false } };
 
   // Any surface. The fragment shader gets lit(tint, normal, at, shadow), haze() and the air.
   const paint = (vertexShader, fragmentShader, more = {}) => new THREE.ShaderMaterial({
@@ -170,6 +195,122 @@ export async function studio({ air, sun, camera, scale = 3 }) {
                     dark: { value: new THREE.Color(...tints[0]) }, pale: { value: new THREE.Color(...tints[1]) } } }));
   };
 
+  // Firs: [x, y, z, height] each. boughs: more for trees close by. snow: 0 to 1, how much lies on them.
+  const firs = (list, { tints = [[.012, .026, .014], [.045, .07, .028]], boughs = 60, snow = 0, sway = 1 } = {}) => {
+    const corner = [], up = [], index = [];
+    for (let i = 0; i < boughs; i++) {  // each bough: a ragged leaf of two triangles, hanging outwards
+      const h = .08 + .9*Math.pow(i/boughs, .85), a = i*2.39996 + next(), long = (1 - h)**.85*.27*(.75 + .5*next()) + .012, wide = long*.62;
+      const [c, s] = [Math.cos(a), Math.sin(a)], k = corner.length/3, drop = long*(.30 + .25*next());
+      corner.push(0, h + long*.10, 0, c*long*.62 - s*wide, h - drop*.7, s*long*.62 + c*wide, c*long, h - drop, s*long, c*long*.62 + s*wide, h - drop*.7, s*long*.62 - c*wide);
+      for (const [x, z] of [[0, 0], [c - s, s + c], [c, s], [c + s, s - c]]) up.push(x*.6, .75, z*.6);
+      index.push(k, k + 1, k + 2, k, k + 2, k + 3);
+    }
+    const geometry = new THREE.InstancedBufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(corner, 3));
+    geometry.setAttribute('normal', new THREE.Float32BufferAttribute(up, 3));
+    geometry.setIndex(index);
+    geometry.setAttribute('root', new THREE.InstancedBufferAttribute(new Float32Array(list.flat()), 4));
+    geometry.instanceCount = list.length;
+    return add(geometry, paint(`
+      in vec4 root; out vec3 at, normal_; out vec2 tone; uniform float sway;
+      void main() {
+        float own = dice(root.xz), a = own*TURN, s = sin(a), c = cos(a);
+        vec3 p = position*vec3(.8 + .5*fract(own*7.), 1., .8 + .5*fract(own*7.)); p.xz = mat2(c, -s, s, c)*p.xz;
+        p.xz += .012*sway*p.y*p.y*vec2(sin(TURN*(3.*time + own)), sin(TURN*(4.*time + own*3.)));
+        at = root.xyz + p*root.w; normal_ = vec3(mat2(c, -s, s, c)*normal.xz, normal.y).xzy; tone = vec2(own, length(position.xz)/(.03 + .27*(1. - position.y)));
+        gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+      }`, `
+      in vec3 at, normal_; in vec2 tone; out vec4 color; uniform vec3 dark, pale; uniform float snow;
+      void main() {
+        vec4 n = texture(noise, at*.6);
+        vec3 c = mix(dark, pale, .7*tone.x + .5*(n.r - .3))*(.35 + .75*clamp(tone.y, 0., 1.));
+        c = mix(c, vec3(.78, .81, .86), smoothstep(1. - snow, 1.35 - snow, n.b*.7 + .5*clamp(tone.y, 0., 1.)));
+        color = vec4(lit(c, normalize(normal_), at, .4 + .6*clamp(tone.y, 0., 1.)), 1.);
+      }`, { uniforms: { dark: { value: new THREE.Color(...tints[0]) }, pale: { value: new THREE.Color(...tints[1]) }, snow: { value: snow }, sway: { value: sway } } }));
+  };
+
+  // Ground, as a fan of ever larger steps away from the camera. height(x, z) in metres.
+  // tint: GLSL for `vec3 tint(vec3 at, inout vec3 normal, float far)`; it may bend the normal for finer detail.
+  const land = ({ height: tall, from = 2, to = 30000, fan = 2.2, heading = 0, rows = 700, columns = 700, tint, shadow = '1.' }) => {
+    const at = new Float32Array(rows*columns*3), normal = new Float32Array(rows*columns*3), index = [];
+    for (let j = 0, k = 0; j < rows; j++) for (let i = 0; i < columns; i++, k += 3) {
+      const d = from*Math.pow(to/from, j/(rows - 1)), a = (i/(columns - 1) - .5)*fan + heading, e = Math.max(.02, d*.0015);
+      const x = camera.position.x + Math.sin(a)*d, z = camera.position.z - Math.cos(a)*d, y = tall(x, z);
+      const n = [y - tall(x + e, z), e, y - tall(x, z + e)], size = Math.hypot(...n);
+      at.set([x, y, z], k);
+      normal.set(n.map(v => v/size), k);
+      if (i && j) { const c = j*columns + i; index.push(c, c - 1, c - columns, c - 1, c - columns - 1, c - columns); }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(at, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(normal, 3));
+    geometry.setIndex(index);
+    return add(geometry, paint('out vec3 at, up; void main() { at = position; up = normal; gl_Position = projectionMatrix*viewMatrix*vec4(position, 1.); }',
+      `in vec3 at, up; out vec4 color;
+      ${tint}
+      void main() { vec3 normal = normalize(up); float far = length(at - eye); vec3 c = tint(at, normal, far); color = vec4(lit(c, normalize(normal), at, ${shadow}), 1.); }`));
+  };
+
+  // Water at y = 0 (or `at`), moved by waves(). It mirrors the world and the sky.
+  // deep: what comes up from below. clear: how much of a lit wave shines through. foam: GLSL for `float foam(vec3 at, vec3 normal)`.
+  let pool = null;
+  const water = ({ waves: motion, at: level = 0, from = 1, to = 20000, fan = 2.2, heading = 0, rows = 420, columns = 420, deep = [.01, .05, .06], clear = [.02, .10, .09],
+                   gloss = 420, foam = 'float foam(vec3 at, vec3 normal) { return 0.; }' }) => {
+    const target = new THREE.WebGLRenderTarget(width, height, { type: THREE.HalfFloatType, depthBuffer: true, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter });
+    const flat = new Float32Array(rows*columns*3), index = [];
+    for (let j = 0, k = 0; j < rows; j++) for (let i = 0; i < columns; i++, k += 3) {
+      const d = from*Math.pow(to/from, j/(rows - 1)), a = (i/(columns - 1) - .5)*fan + heading;
+      flat.set([camera.position.x + Math.sin(a)*d, d*Math.log(to/from)/rows, camera.position.z - Math.cos(a)*d], k);
+      if (i && j) { const c = j*columns + i; index.push(c, c - 1, c - columns, c - 1, c - columns - 1, c - columns); }
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(flat, 3));
+    geometry.setIndex(index);
+    shared.level.value = level;
+    const mesh = add(geometry, paint(`${motion}
+      out vec3 at; out vec2 rest;
+      void main() { vec3 up; rest = position.xz; at = swell(rest, position.y*1.5, up); at.y += level; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }`, `${motion}
+      uniform sampler2D mirror; uniform vec3 deep, clear; uniform float gloss; in vec3 at; in vec2 rest; out vec4 color;
+      ${foam}
+      void main() {
+        vec3 way = at - eye, normal; float far = length(way); way /= far;
+        float grain = far*.0011;                          // a pixel, in metres across the view
+        swell(rest, grain/max(.06, -way.y)*.35, normal);  // and along it
+        float facing = max(dot(-way, normal), .02), shine = .02 + .98*pow(1. - facing, 5.);
+        vec2 size = vec2(textureSize(mirror, 0)), spot = gl_FragCoord.xy/size;
+        spot += normal.xz*vec2(.55, .9)*min(1., 30./(far + 20.));
+        vec3 seen = textureLod(mirror, clamp(spot, .002, .998), clamp(1.2 + log2(1. + far*.002), 0., 3.)).rgb;
+        vec3 half_ = normalize(sun - way);
+        float glint = pow(max(dot(normal, half_), 0.), gloss)*gloss*.035*smoothstep(-.02, .08, sun.y);
+        float through = pow(max(dot(way, sun), 0.), 3.)*max(at.y - level, 0.);
+        vec3 body = deep*(SHADE*4. + SUNLIGHT*.12*max(sun.y, .1)) + clear*(SHADE + SUNLIGHT*(.05 + through))*max(at.y - level + .15, 0.);
+        vec3 c = mix(body, seen, shine) + SUNLIGHT*open(at)*glint*shine;
+        c = mix(c, lit(vec3(.8), normal, at, 1.), clamp(foam(at, normal), 0., 1.));
+        color = vec4(haze(c, way, far), 1.);
+      }`, { uniforms: { mirror: { value: target.texture }, gloss: { value: gloss },
+                        deep: { value: new THREE.Color(...deep) }, clear: { value: new THREE.Color(...clear) } } }));
+    pool = { mesh, target, level };
+    return mesh;
+  };
+  const looking = new THREE.PerspectiveCamera(), flip = new THREE.Matrix4();
+  const mirror = (renderer, far) => {  // the world as the water sees it: everything upside down below the surface
+    flip.makeScale(1, -1, 1).setPosition(0, 2*pool.level, 0);
+    looking.projectionMatrix.copy(camera.projectionMatrix);
+    looking.matrixWorldAutoUpdate = looking.matrixAutoUpdate = false;
+    looking.matrixWorldInverse.multiplyMatrices(camera.matrixWorldInverse, flip);
+    looking.matrixWorld.copy(looking.matrixWorldInverse).invert();
+    shared.eye.value.y = 2*pool.level - camera.position.y;
+    shared.mirrored.value = true;
+    pool.mesh.visible = false;
+    renderer.setRenderTarget(pool.target);
+    renderer.clear();
+    far(renderer, pool.target, looking);
+    renderer.render(world, looking);
+    pool.mesh.visible = true;
+    shared.mirrored.value = false;
+    shared.eye.value.copy(camera.position);
+  };
+
   // Everything behind the world: sky, clouds, far smoke. glsl defines `vec3 behind(vec3 way, float dither)`.
   // It is drawn small, moved by a part of a pixel for each sample, so soft things only.
   const flat = new THREE.Camera(), tile = 32;
@@ -192,8 +333,8 @@ export async function studio({ air, sun, camera, scale = 3 }) {
               + (texture(from, vec2(h0.x, h1.y))*g0.x + texture(from, vec2(h1.x, h1.y))*g1.x)*g1.y;
       }`, { from: { value: small.texture } });
     small.scissorTest = true;
-    return (renderer, target) => {
-      far.uniforms.back.value.copy(camera.projectionMatrix).multiply(camera.matrixWorldInverse).invert();
+    return (renderer, target, from = camera) => {
+      far.uniforms.back.value.copy(from.projectionMatrix).multiply(from.matrixWorldInverse).invert();
       // In small tiles: the driver takes a job that spends half a second on one spot for a hung chip.
       for (let y = 0; y < small.height; y += tile) for (let x = 0; x < small.width; x += tile) {
         small.scissor.set(x, y, tile, tile);
@@ -213,11 +354,13 @@ export async function studio({ air, sun, camera, scale = 3 }) {
       shared.time.value = time;
       shared.seed.value = jitter[2];
       each?.(time);
+      shared.eye.value.copy(camera.position);
+      if (pool) mirror(renderer, far);
       renderer.setRenderTarget(target);
       renderer.clear();
       far(renderer, target);
       renderer.render(world, camera);
     } });
   };
-  return { world, shared, next, paint, add, solid, grass, trees, shoot };
+  return { world, shared, next, paint, add, solid, grass, trees, firs, land, water, shoot };
 }
