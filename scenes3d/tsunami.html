@@ -6,7 +6,7 @@
 <script type="module">
 // A towering wave about to break, against the low sun. A lighthouse stands in its way.
 import { THREE, width, height, random } from './stage.js';
-import { studio, waves, relief } from './kit.js';
+import { studio, waves, relief, relieved } from './kit.js';
 
 const camera = new THREE.PerspectiveCamera(42, width/height, 1, 60000);
 camera.position.set(0, 5, 0);
@@ -21,17 +21,22 @@ const tall = u => 3 + 49*(1 - .72*drop(u))*Math.exp(-((Math.max(0, u - 150)/300)
 const far = u => 84 + .12*(u - 60 + Math.hypot(u - 60, 40));
 const curl = u => smooth(10, 85, u)*smooth(155, 115, u);
 
-const ridge = new Float32Array([...Array(512).keys()].flatMap(i => [tall(i*2 - 60), far(i*2 - 60), 0, 0]));  // from u = -60, every 2 metres
+// From u = -60, every 2 metres: height, distance, where the wave is in the way of a view, and how far its lip hangs over.
+const ridge = new Float32Array([...Array(512).keys()].map(i => i*2 - 60).flatMap(u => [tall(u), far(u), .15*tall(u), .95*curl(u)*tall(u)]));
 const RIDGE = new THREE.DataTexture(ridge, 512, 1, THREE.RGBAFormat, THREE.FloatType);
 RIDGE.needsUpdate = true;
 const way = (side, up) => [Math.sin(side)*Math.cos(up), Math.sin(up), -Math.cos(side)*Math.cos(up)];
 
+const ROCK = [66, -255], LAMP = [ROCK[0], 30.3, ROCK[1]];
 const { world, shared, next, paint, add, solid, shoot } = await studio({
-  camera, scale: 2, sun: way(.10, .155),
+  camera, scale: 4, sun: way(.10, .155),
+  clouds: { height: 1166, size: 125, cover: .52, drift: [260, -85], dark: .07, clear: [-80, -110, 125] },
+  lamps: [{ at: LAMP, color: [70, 42, 19], size: 3 }], softness: 9, fill: [{ way: [.75, .45, .5], color: [.34, .38, .42] }],
+  grid: [330, 640, 1500], look: [ROCK[0], 0, ROCK[1]],  // the distance field is fine where the lighthouse is
   air: `
 const vec3 SUNLIGHT = vec3(1., .68, .40)*8.;
 const vec3 SHADE = vec3(.16, .21, .26);
-const float FAR = 2200.;
+const float FAR = 3600.;
 float open(vec3 at) { return 1.; }
 vec3 sky(vec3 way) {  // dark overhead, bright where the storm has a gap: round the sun and along the horizon
   float up = max(way.y, 0.), toward = max(dot(way, sun), 0.);
@@ -41,36 +46,52 @@ vec3 sky(vec3 way) {  // dark overhead, bright where the storm has a gap: round 
 }` });
 shared.ridge = { value: RIDGE };
 
-const BEHIND = `
+const CREST = `
+uniform sampler2D ridge;
+const vec2 D = vec2(${D}), ROCK = vec2(${ROCK});
+// How far above the wave (in metres, below 0: into it) a ray passes its crest, and how high up on it.
+vec2 crest(vec3 from, vec3 ray) {
+  vec2 N = vec2(-D.y, D.x), a = vec2(dot(from.xz, D), dot(from.xz, N)), b = vec2(dot(ray.xz, D), dot(ray.xz, N));
+  float t = 0.; vec3 top;
+  for (int i = 0; i < 3; i++) {
+    top = textureLod(ridge, vec2((a.x + b.x*t + 60.)/1024., .5), 0.).rgb;
+    t = b.y < -.02 ? min((a.y + top.y - top.z)/-b.y, 900.) : 900.;
+  }
+  if (t <= 0. || t >= 900.) return vec2(99., 1.);
+  float y = from.y + ray.y*t;
+  return vec2(y - top.x, y/top.x);
+}`;
+
+const BEHIND = `${CREST}
 // Storm clouds, lengths in kilometres. Two copies drift, half a period apart; each fades out before it jumps back.
 float puff(vec3 p, float level) {
-  float n = textureLod(noise, p*vec3(.052, .10, .070), level).r*.70 + textureLod(noise, p*vec3(.15, .24, .20) + .3, level).g*.46;
-  return level > 0. ? n : n + ((textureLod(noise, p*vec3(.43, .62, .55), 0.).g - .45)*.36 + (textureLod(noise, p*vec3(.9, 1.4, 1.1), 0.).a - .42)*.20)*exp(-length(p)*.035);
+  return textureLod(noise, p*vec3(.052, .10, .070), level).r*.70 + textureLod(noise, p*vec3(.15, .24, .20) + .3, level).g*.46;
 }
-float deck(vec3 p, float gap, float level) {
-  float a = fract(time), b = fract(time + .5), w = .5 - .5*cos(TURN*a), v = 1. - w;
-  vec3 drift = vec3(-.55, .04, .18);
-  float n = (puff(p + drift*(a - .5), level)*w + puff(p + drift*(b - .5), level)*v - .56)/sqrt(w*w + v*v) + .56;
-  float h = (p.y - 1.)/2.2;
-  n += .06*(textureLod(noise, vec3(p.x*.031 + .2, .4, p.z*.044), level).r - .5);
-  return smoothstep(0., .13, n - .50 - .28*gap - .30*h*h - .22*smoothstep(.30, 0., h))*2.4;
+float wisp(vec3 p) { return (textureLod(noise, p*vec3(.43, .62, .55), 0.).g - .45)*.40 + (textureLod(noise, p*vec3(.9, 1.4, 1.1), 0.).a - .42)*.34; }
+float deck(vec3 p, float gap, bool fine) {
+  float a = fract(time), b = fract(time + .5), w = .5 - .5*cos(TURN*a), v = 1. - w, level = fine ? 0. : 1., same = sqrt(w*w + v*v);
+  vec3 drift = vec3(-.26, .02, .085), q = p + drift*(a - .5), k = p + drift*(b - .5);
+  float n = (puff(q, level)*w + puff(k, level)*v - .56)/same + .56, h = (p.y - 1.)/2.2;
+  n -= .50 + .28*gap + .30*h*h + .22*smoothstep(.30, 0., h);
+  if (fine && n > -.16) n += (wisp(q)*w + wisp(k)*v)/same*exp(-length(p)*.028);
+  return smoothstep(0., .13, n)*2.4;
 }
 vec3 behind(vec3 way, float dither) {
   vec3 c = sky(way);
   float toward = dot(way, sun);
   c += vec3(1., .72, .42)*(14.*smoothstep(.99962, .99985, toward) + 2.5*pow(max(toward, 0.), 700.));
+  if (way.y < -.03 || crest(eye, way).x < -14.) return vec3(.010, .045, .050);  // water hides it, but for a triangle that the chip forgets now and then
   if (way.y < .026) return c;
   vec2 off = vec2(atan(way.x, -way.z) - .16, way.y - .10)/vec2(.42, .105);
   float gap = exp(-dot(off, off));
-  float t = 1./way.y, end = min(3.2/way.y, 46.), stride = (end - t)/70., through = 1., seen = 0., weight = 0.;
+  float t = 1./way.y, end = min(3.2/way.y, 46.), stride = (end - t)/35., through = 1., seen = 0., weight = 0.;
   vec3 light = vec3(0.);
-  t += stride*dither;
-  for (int i = 0; i < 70 && through > .02; i++, t += stride) {
+  t += stride*fract(seed + .17*fract(dither - seed));  // the samples share the steps out between them, with just a little grain
+  for (int i = 0; i < 35 && through > .02; i++, t += stride) {
     vec3 p = way*t; p.y += eye.y*.001;
-    float thick = deck(p, gap, 0.);
+    float thick = deck(p, gap, true);
     if (thick < .01) continue;
-    float depth = 0., s = .16;
-    for (int j = 0; j < 4; j++) { depth += deck(p + sun*s, gap, 1.)*s; s *= 2.; }
+    float depth = deck(p + sun*.16, gap, false)*.24 + deck(p + sun*.5, gap, false)*.6 + deck(p + sun*1.5, gap, false)*1.5;
     float lit = .75*exp(-depth*1.9) + .25*exp(-depth*.4), h = clamp((p.y - 1.)/2.2, 0., 1.);
     float phase = .022 + .15*pow(max(toward, 0.), 6.) + 1.1*pow(max(toward, 0.), 30.);
     vec3 glow = SUNLIGHT*lit*phase + vec3(.115, .19, .29)*(.24 + 1.1*h);
@@ -88,39 +109,49 @@ const STEEP = [[2.6, 0], [1.9, .005], [1.4, .03], [1, .10], [.70, .21], [.47, .3
                [-.06, 1], [-.16, .97], [-.35, .88], [-.65, .70], [-1.1, .45], [-1.7, .22], [-2.6, .06], [-3.6, 0]];
 const CURL = [[2.6, 0], [1.9, -.005], [1.35, .01], [.92, .06], [.56, .17], [.28, .34], [.10, .53], [.09, .72], [.26, .885], [.55, .93], [.92, .70],
               [.86, .84], [.58, 1], [.12, 1.045], [-.4, .84], [-.95, .52], [-1.6, .25], [-2.6, .06], [-3.6, 0]];
-const STEPS = [60, 60, 60, 60, 45, 45, 45, 45, 45, 45, 20, 16, 14, 12, 12, 12, 12, 12], SEA = 200, BACK = 120, TIP = 10;
+const FRONT = 540, TIP = 10, STEPS = [18, 14, 12, 10, 6, 5, 5, 5], BACK = 60;  // rows before the lip, over it, and on the sea behind
 
 function section(u) {  // [metres towards the camera, height] of every row of the mesh, from here to the horizon behind
-  const h = tall(u), k = far(u), b = curl(u), list = [];
+  const h = tall(u), k = far(u), b = curl(u), fine = [], span = [0], list = [];
   const spot = i => [0, 1].map(j => (STEEP[i][j] + (CURL[i][j] - STEEP[i][j])*b)*h);
-  const start = 2.6*h - k, edge = Math.max(6 + .2*Math.max(0, u), start + 4);
-  for (let i = 0; i < SEA; i++) list.push([edge + (start - edge)*(i/SEA)**1.3, 0]);
-  STEPS.forEach((steps, i) => {
+  const curve = (i, t) => {
     const [p, q, r, s] = [i - 1, i, i + 1, i + 2].map(n => spot(Math.min(STEEP.length - 1, Math.max(0, n))));
-    const curve = (j, t) => .5*(2*q[j] + (r[j] - p[j])*t + (2*p[j] - 5*q[j] + 4*r[j] - s[j])*t*t + (3*q[j] - p[j] - 3*r[j] + s[j])*t*t*t);
-    for (let n = 0; n < steps; n++) list.push([curve(0, n/steps) - k, curve(1, n/steps)]);
-  });
-  const end = -3.6*h - k;
-  for (let i = 0; i < BACK; i++) list.push([end - 20*(1.065**i - 1), 0]);
+    return [0, 1].map(j => .5*(2*q[j] + (r[j] - p[j])*t + (2*p[j] - 5*q[j] + 4*r[j] - s[j])*t*t + (3*q[j] - p[j] - 3*r[j] + s[j])*t*t*t) - (j ? 0 : k));
+  };
+  const edge = 5 + .2*u, start = 2.6*h - k;
+  for (let x = edge; x > start; x -= 1) fine.push([x, 0]);
+  for (let i = 0; i <= 40*TIP; i++) { const p = curve(i/40 | 0, i%40/40); if (p[0] < edge || i > 200) fine.push(p); }
+  // Before the lip the rows are as fine as they look from the camera.
+  for (let i = 1; i < fine.length; i++) span.push(span[i - 1] + Math.hypot(fine[i][0] - fine[i - 1][0], fine[i][1] - fine[i - 1][1])/Math.hypot(u, fine[i][0], fine[i][1] - 5));
+  for (let n = 0, i = 0; n < FRONT; n++) {
+    const want = span[span.length - 1]*n/FRONT;
+    while (span[i + 1] < want) i++;
+    const t = (want - span[i])/(span[i + 1] - span[i]);
+    list.push([0, 1].map(j => fine[i][j] + (fine[i + 1][j] - fine[i][j])*t));
+  }
+  STEPS.forEach((steps, i) => { for (let n = 0; n < steps; n++) list.push(curve(TIP + i, n/steps)); });
+  for (let i = 0; i < BACK; i++) list.push([-3.6*h - k - 20*(1.14**i - 1), 0]);
   return list;
 }
-const ROWS = SEA + BACK + STEPS.reduce((a, b) => a + b), COLUMNS = 1150, TIP_ROW = SEA + STEPS.slice(0, TIP).reduce((a, b) => a + b);
+const ROWS = FRONT + BACK + STEPS.reduce((a, b) => a + b), across = [];
+for (let u = 5; u < 4200; u += Math.min(Math.max(.05, .006*u), .42) + .035*Math.max(0, u - 200)) across.push(u);
+const COLUMNS = across.length;
 
-const light = shared.sun.value, ocean = new THREE.BufferGeometry(), place = new Float32Array(ROWS*COLUMNS*3), flow = new Float32Array(ROWS*COLUMNS*4), along = new Float32Array(ROWS*COLUMNS*2);
+const light = shared.sun.value, ocean = new THREE.BufferGeometry(), place = new Float32Array(ROWS*COLUMNS*3), flow = new Float32Array(ROWS*COLUMNS*4), along = new Float32Array(ROWS*COLUMNS*3);
 {
   const index = [], back = -(light.x*N[0] + light.z*N[1]), beside = light.x*D[0] + light.z*D[1];
-  for (let c = 0, u = -30; c < COLUMNS; u += .3*Math.max(1, 1.0185**(c - 850)), c++) {
-    const list = section(u), h = tall(u), lip = [0];
+  for (let c = 0; c < COLUMNS; c++) {
+    const u = across[c], list = section(u), h = tall(u), lip = [0];
     let path = -list[0][0], turns = path/36;
     for (let r = 0; r < ROWS; r++) {
       const [x, y] = list[r], k = r*COLUMNS + c;
       place.set([D[0]*u + N[0]*x, y, D[1]*u + N[1]*x], 3*k);
       const high = y/h, speed = 3 + 6*smooth(.02, .6, high) + 3*smooth(.7, 1, high);
-      if (r) { const step = Math.hypot(x - list[r - 1][0], y - list[r - 1][1]); path += step; turns += (r > TIP_ROW ? -1 : 1)*step/speed/12; }
+      if (r) { const step = Math.hypot(x - list[r - 1][0], y - list[r - 1][1]); path += step; turns += (r > FRONT ? -1 : 1)*step/speed/12; }
       lip[r] = path;
       let thick = 200;  // metres of water between here and the sun, through the back or past the end of the high part
-      if (r >= SEA && r < TIP_ROW + 60 && u < 500) {
-        for (let q = Math.max(r + 3, TIP_ROW - 10); q < ROWS - BACK; q++) {
+      if (y > .04*h && r < FRONT + 60 && u < 500) {
+        for (let q = Math.max(r + 3, FRONT - 10); q < ROWS - BACK; q++) {
           const a = list[q - 1], b = list[q], ax = a[0] - x, ay = a[1] - y, ex = b[0] - a[0], ey = b[1] - a[1], det = -back*ey - light.y*ex;
           const s = (ax*ey - ay*ex)/det, t = (ax*light.y + ay*back)/det;
           if (s > 0 && t >= 0 && t <= 1 && s < thick) thick = s;
@@ -132,14 +163,27 @@ const light = shared.sun.value, ocean = new THREE.BufferGeometry(), place = new 
           above = next;
         }
       }
-      flow.set([path, turns, (r > TIP_ROW ? -1 : 1)/speed/12, thick], 4*k);
-      if (r && c) index.push(k, k - 1, k - COLUMNS, k - 1, k - COLUMNS - 1, k - COLUMNS);
+      flow.set([path, turns, (r > FRONT ? -1 : 1)/speed/12, thick], 4*k);
     }
-    for (let r = 0; r < ROWS; r++) along.set([u, lip[r] - lip[TIP_ROW]], 2*(r*COLUMNS + c));
+    for (let r = 0; r < ROWS; r++) {
+      // By how many metres sunlight misses the wave on its way here, below 0: not at all. Its lip shades all below it.
+      const [x, y] = list[r];
+      let miss = 40;
+      if (r < FRONT && y < .4*h && u < 420) for (let s = 3; s < 420; s += 3) {
+        const i = 4*Math.floor((u + beside*s + 60)/2);
+        miss = Math.min(miss, Math.max(y + light.y*s - ridge[i], x - back*s + ridge[i + 1] - ridge[i + 3]));
+      }
+      along.set([u, lip[r] - lip[FRONT], miss], 3*(r*COLUMNS + c));
+    }
+  }
+  // In narrow strips, so that the chip finds a point again that it has just worked out for the neighbouring triangle.
+  for (let r0 = 1; r0 < ROWS; r0 += 10) for (let c = 1; c < COLUMNS; c++) for (let r = r0; r < Math.min(ROWS, r0 + 10); r++) {
+    const k = r*COLUMNS + c;
+    index.push(k, k - 1, k - COLUMNS, k - 1, k - COLUMNS - 1, k - COLUMNS);
   }
   ocean.setAttribute('position', new THREE.BufferAttribute(place, 3));
   ocean.setAttribute('flow', new THREE.BufferAttribute(flow, 4));
-  ocean.setAttribute('along', new THREE.BufferAttribute(along, 2));
+  ocean.setAttribute('along', new THREE.BufferAttribute(along, 3));
   ocean.setIndex(index);
   ocean.computeVertexNormals();
 }
@@ -194,86 +238,138 @@ float finger(float u, float w) {
   return (textureLod(noise, vec3(u/26., (w - time)*3., .45), 0.).r - .42)*7. + (textureLod(noise, vec3(u/8., (w - time)*7., .15), 0.).b - .45)*3.2;
 }
 const vec3 THROW = vec3(.62, -.60, .29);`;
-const MOTION = waves({ height: 1.5, from: 3, to: 28, count: 36, wind: Math.PI/2, spread: 1 });
-const ROCK = [66, -255];
-add(ocean, paint(`${MOTION}${LUMP}
-  in vec4 flow; in vec2 along; out vec3 at, up, side; out vec4 stream; out vec2 place;
-  uniform vec2 D;
+// Foam lies on the water like cloth: lay is a place on it, which the water carries along. bed: how much of it is about.
+const FOAM = `
+uniform sampler2D net;
+float bed(vec2 lay, float more) {
+  return textureLod(noise, vec3(lay.x/44., lay.y, .8), 0.).r + .4*(textureLod(noise, vec3(lay.x/17., lay.y*3., .2), 0.).r - .5) - 1.30 + more;
+}
+float more(vec3 at, float lip, float rise, float high) {  // the lip, the surf at the rock, and waves that break
+  return high*(.04 + .42*exp(-abs(lip)/3.) + .34*exp(-abs(lip)/7.)) + 1.1*smoothstep(46., 24., length(at.xz - ROCK)) + .55*(1. - high)*smoothstep(.45, 1.5, rise);
+}`;
+add(ocean, paint(`${CREST}${FOAM}${waves({ height: 1.9, from: 3, to: 20, count: 23, wind: Math.PI/2, spread: 1 })}${LUMP}
+  in vec4 flow; in vec3 along; out vec3 at, up, side; out vec4 stream, place;
   void main() {
     vec3 n = normalize(normal), slope;
-    float high = smoothstep(0., 12., position.y);
+    float high = smoothstep(0., 12., position.y), dist = length(position - eye);
     side = normalize(vec3(D.x, 0., D.y) - n*dot(n, vec3(D.x, 0., D.y)));
     vec3 ahead = cross(n, side);
     vec2 p = vec2(along.x, flow.x);
-    vec3 move = swell(p, length(position - eye)*.004, slope) - vec3(p.x, 0., p.y);
-    float calm = mix(1., .45, high)*(1. - .7*exp(-along.y*along.y/60.));
-    float h = lump(along.x, flow.y), e = 1.5, heap = position.y/(position.y + 12.)
-      *max(smoothstep(0., 28., abs(along.y)), .7*smoothstep(150., 210., along.x));  // the lip is too thin for them
-    vec2 tilt = vec2(lump(along.x + e, flow.y) - h, lump(along.x, flow.y + e*flow.z) - h)/e*heap;
-    at = position + (side*move.x + n*move.y + ahead*move.z)*calm + n*h*heap;
-    float edge = along.y/(along.y < 0. ? 6. : 11.);
-    at += THROW*finger(along.x, flow.y)*exp(-edge*edge)*min(position.y/42., 1.);
+    vec3 move = swell(p, dist*mix(.005, .015, high), slope) - vec3(p.x, 0., p.y);
+    float calm = mix(1., .4, high)*(1. - .7*exp(-along.y*along.y/60.));
+    at = position + (side*move.x + n*move.y + ahead*move.z)*calm;
+    vec2 tilt = vec2(0.);
+    if (position.y > .2) {
+      float h = lump(along.x, flow.y), e = 1.5, heap = position.y/(position.y + 12.)
+        *max(smoothstep(0., 28., abs(along.y)), .7*smoothstep(150., 210., along.x));  // the lip is too thin for them
+      tilt = vec2(lump(along.x + e, flow.y) - h, lump(along.x, flow.y + e*flow.z) - h)/e*heap;
+      at += n*h*heap;
+      float edge = along.y/(along.y < 0. ? 6. : 11.);
+      at += THROW*finger(along.x, flow.y)*exp(-edge*edge)*min(position.y/42., 1.);
+    }
+    if (dist < 80.) {  // close by the foam lifts the surface
+      vec2 lay = vec2(along.x, flow.y - time);
+      float web = textureLod(net, lay*vec2(1./30., 2.), 2.).r*.50 + textureLod(net, lay*vec2(1./13., 4.) + .3, 3.).g*.44;
+      at += n*.11*smoothstep(80., 50., dist)*smoothstep(0., .40, bed(lay, more(at, along.y, move.y, high)) + web);
+    }
     vec3 s = normalize(vec3(slope.x*calm, slope.y, slope.z*calm));
     up = normalize(side*(s.x/s.y - tilt.x) + n + ahead*(s.z/s.y - tilt.y));
-    stream = flow; place = along;
+    stream = flow; place = vec4(along, move.y);
     gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
-  }`, `
-  uniform sampler2D net, ridge; uniform vec2 D, rock;
-  in vec3 at, up, side; in vec4 stream; in vec2 place; out vec4 color;
-  // How far above the wave (in metres, below 0: into it) a ray passes its crest, and how high up on it.
-  vec2 crest(vec3 from, vec3 ray) {
-    vec2 N = vec2(-D.y, D.x), a = vec2(dot(from.xz, D), dot(from.xz, N)), b = vec2(dot(ray.xz, D), dot(ray.xz, N));
-    float t = 0.; vec2 top;
-    for (int i = 0; i < 3; i++) {
-      top = texture(ridge, vec2((a.x + b.x*t + 60.)/1024., .5)).rg;
-      t = b.y < -.02 ? min((a.y + top.y - .15*top.x)/-b.y, 900.) : 900.;
-    }
-    if (t <= 0. || t >= 900.) return vec2(99., 1.);
-    float y = from.y + ray.y*t;
-    return vec2(y - top.x, y/top.x);
-  }
+  }`, `${CREST}${FOAM}${waves({ height: .075, from: 17, to: 52, count: 15, wind: Math.PI/2, spread: 2.6, seed: 9 })}
+  in vec3 at, up, side; in vec4 stream, place; out vec4 color;
+  float pixel;  // its size on the water in metres
   float bump(float u, float w) {
-    return (texture(noise, vec3(u/19., (w - time)*6., .1)).r - .5)*.9 + (texture(noise, vec3(u/5., (w - time)*22., .5)).r - .5)*.30
-         + (texture(noise, vec3(u/1.9, (w - time)*47., .3)).r - .5)*.13;
+    return dot(textureLod(noise, vec3(u/19., (w - time)*6., .1), log2(max(pixel*10., 1.))).rb - .5, vec2(.85, .25))
+         + dot(textureLod(noise, vec3(u/3.7, (w - time)*27., .5), log2(max(pixel*32., 1.))).rb - .5, vec2(.20, .08));
+  }
+  vec2 lay, layX, layY; float base;
+  float thick(vec2 off) {  // how high the foam stands, 0 to 1
+    return smoothstep(0., .30, base + dot(textureGrad(net, (lay + off)*vec2(1./13., 4.) + .3, layX*vec2(1./13., 4.), layY*vec2(1./13., 4.)).gb, vec2(.32, .11)));
   }
   void main() {
     vec3 way = at - eye; float dist = length(way); way /= dist;
-    float w = stream.y, u = place.x, e = max(.05, dist*.0012), high = smoothstep(1., 14., at.y);
+    vec3 level_ = normalize(up), ahead = normalize(cross(level_, side)), ripple;
+    float w = stream.y, u = place.x, high = smoothstep(1., 14., at.y - place.w), facing = max(-dot(way, level_), .05);
+    pixel = dist*.0009*mix(.45/min(facing, .45), 1., high);
+    float e = max(.06, pixel*1.3);
     float h = bump(u, w);
-    vec2 tilt = vec2(bump(u + e, w) - h, bump(u, w + e*stream.z) - h)/e;
-    vec3 n = normalize(up), ahead = normalize(cross(n, side));
-    n = normalize(n - (side*tilt.x + ahead*tilt.y)*.55);
+    vec2 tilt = -vec2(bump(u + e, w) - h, bump(u, w + e*stream.z) - h)/e*.55;
+    if (high < .95 && pixel < .27) {
+      vec2 p = vec2(u, stream.x);
+      swell(p + 1.3*(textureLod(noise, vec3(p/14., .4), 0.).rb - .5), pixel, ripple);  // bent a little, or they would stand in rows
+      tilt += ripple.xz/ripple.y*(.25 + 1.5*textureLod(noise, vec3(u/60., p.y/60. + time, .5), 0.).r)*(1. - high);  // gusts roughen it in patches
+    }
+    vec3 n = normalize(level_ + side*tilt.x + ahead*tilt.y);
     if (dot(n, way) > -.02) n = normalize(n - way*(dot(n, way) + .02));
 
+    // Sunlight: past the wave, whose thin edge lets some green through, past the clouds and the lighthouse.
+    float past = smoothstep(-2.5, 4.5, place.z + 9.*(textureLod(noise, vec3(u/70., stream.x/70., .2), 0.).r - .5)), clouds = 1.;
+    if (high < 1.) clouds = mix(smoothstep(.2, .75, underClouds(at)), 1., high);
+    vec3 sunny = mix(vec3(.02, .12, .10)*exp(min(place.z, 0.)/9.), vec3(1.), past), foot = vec3(at.x, max(at.y, .3), at.z);
+    vec2 to = ROCK - at.xz; vec2 line = normalize(sun.xz);
+    float sees = 1.;
+    if (high < .5 && abs(to.x*line.y - to.y*line.x) < 48. && dot(to, line) > -40.) {
+      float near = smoothstep(150., 50., length(to));
+      sunny *= mix(1., mapped(foot, vec3(0., 1., 0.)), near)*fieldShadow(foot, vec3(0., 1., 0.), sun, 320.);
+      sees = fieldOpen(foot, vec3(0., 1., 0.));
+    }
+    sunny = mix(sunny*clouds, vec3(step(0., place.y)*step(150., stream.w)), high);
+
     vec3 r = reflect(way, n);
-    r.y = mix(sqrt(r.y*r.y + .004), r.y, high);  // what a rough sea sends down is caught again by the next wave
+    r.y = mix(sqrt(r.y*r.y + mix(.004, .03, smoothstep(30., 260., dist))), r.y, high);  // what a rough sea sends down is caught again by the next wave
     float shine = .02 + .98*pow(1. - max(dot(-way, n), mix(.09, .17, high)), 5.);
-    shine *= mix(1., .7*smoothstep(-.05, .40, dot(-way, normalize(up))), high);  // no glare where the wave bends away
+    shine *= mix(1., .7*smoothstep(-.05, .40, dot(-way, level_)), high);  // no glare where the wave bends away
     vec2 hit = crest(at, r);
     vec3 wall = mix(vec3(.012, .035, .042), vec3(.06, .20, .17), pow(clamp(hit.y, 0., 1.), 3.));
-    vec3 seen = mix(vec3(.02, .045, .05), mix(wall, sky(r), max(high, smoothstep(-2., 3., hit.x))), smoothstep(-.12, .12, r.y));
-    float lit_ = high > .5 ? step(0., place.y)*step(150., stream.w) : smoothstep(-1., 6., crest(at, sun).x);
+    float roof = smoothstep(.09, .30, r.y + .30*(texture(noise, vec3(r.xz/(r.y + .15)*.11, .3)).r - .5));  // the storm above the gap
+    vec3 seen = mix(sky(r), vec3(.13, .155, .20), roof*.85)*mix(.16, 1.1, clouds)*mix(vec3(.60, .78, .95), vec3(1.), past);
+    seen = mix(vec3(.02, .045, .05), mix(wall, seen, max(high, smoothstep(-2., 3., hit.x))), smoothstep(-.12, .12, r.y));
+    if (high < .5) {  // the rock and its tower
+      vec2 flat_ = normalize(r.xz); float ahead_ = dot(to, flat_), beside = abs(to.x*flat_.y - to.y*flat_.x), y = at.y + r.y/length(r.xz)*ahead_;
+      seen = mix(seen, vec3(.085, .08, .078), step(0., ahead_)*max(smoothstep(5., 2., beside)*smoothstep(36., 28., y), smoothstep(32., 20., beside)*smoothstep(16., 8., y)));
+    }
 
-    vec3 body = vec3(.010, .042, .052)*SHADE*5.5;
-    float wavy = .35 + .8*texture(noise, vec3(u/26., (w - time)*2., .9)).r + .55*texture(noise, vec3(u/7., (w - time)*3., .4)).r;
-    vec3 through = SUNLIGHT*vec3(.056, .122, .112)*exp(-stream.w*wavy*vec3(.20, .055, .060))*(.35 + .65*pow(max(dot(way, sun), 0.), 2.));
-    vec3 c = mix(body + through, seen, shine);
+    // Light inside the water: from the sky, from the sun on this place, through the crests of small waves, and through the big one.
+    float toward = max(dot(way, sun), 0.);
+    vec3 through_ = vec3(0.);
+    if (stream.w < 110.) {
+      float wavy = .35 + .8*textureLod(noise, vec3(u/26., (w - time)*2., .9), 0.).r + .55*textureLod(noise, vec3(u/7., (w - time)*3., .4), 0.).r;
+      through_ = SUNLIGHT*vec3(.056, .122, .112)*exp(-stream.w*wavy*vec3(.20, .055, .060))*(.35 + .65*toward*toward);
+    }
+    vec3 inside = vec3(.010, .042, .052)*SHADE*5.5*mix(sees, 1., .4) + through_
+      + (1. - high)*SUNLIGHT*sunny*(vec3(.0011, .0046, .0048) + vec3(.012, .046, .038)*toward*toward*smoothstep(-.1, 1.5, place.w + 2.5*max(dot(level_, -way) - .12, 0.)));
+    vec3 c = mix(inside, seen, shine);
     vec3 half_ = normalize(sun - way);
-    c += SUNLIGHT*lit_*shine*pow(max(dot(n, half_), 0.), 260.)*9.;
+    c += SUNLIGHT*sunny*shine*(pow(max(dot(n, half_), 0.), 260.)*9. + pow(max(dot(n, half_), 0.), 32.)*1.1);
 
-    vec2 lay = vec2(u, w - time);
-    vec3 wide = texture(net, lay*vec2(1./30., 2.)).rgb, close = texture(net, lay*vec2(1./13., 4.) + .3).rgb, tiny = texture(net, lay*vec2(1./4.7, 11.) + .6).rgb;
-    float dense = texture(noise, vec3(u/44., lay.y, .8)).r + .4*(texture(noise, vec3(u/17., lay.y*3., .2)).r - .5) - .04;
-    dense += high*(.08 + .42*exp(-abs(place.y)/3.) + .34*exp(-abs(place.y)/7.)) + 1.1*smoothstep(46., 24., length(at.xz - rock));
-    float web = wide.r*.50 + close.g*.34 + tiny.g*.10 + tiny.b*.10, foam = smoothstep(1.26 - dense, 1.62 - dense, web);
-    // Foam has a body: its bubbles catch the light from one side, and thin foam lets the water through.
-    vec3 px = dFdx(at), py = dFdy(at), a = cross(py, n), b = cross(n, px);
-    float body_ = foam*(.35 + .9*web), area = dot(px, a);
-    vec3 m = normalize(abs(area)*n - sign(area)*(dFdx(body_)*a + dFdy(body_)*b)*min(.5, dist*.004));
-    vec3 white = vec3(.82)*(SHADE*(1.05 + .75*m.y)*(.40 + .95*web)*(.30 + 1.4*texture(noise, vec3(u/7., lay.y*12., .35)).r) + through*.7 + SUNLIGHT*(lit_*.30*max(dot(m, sun), 0.) + .075*high*exp(-abs(place.y)/2.5)*web*texture(noise, vec3(u/5., lay.y*24., .6)).r));
-    c = mix(c, white, foam*(.55 + .45*foam));
+    lay = vec2(u, w - time); layX = dFdx(lay)*1.4; layY = dFdy(lay)*1.4;
+    vec3 wide = texture(net, lay*vec2(1./30., 2.)).rgb, tiny = texture(net, lay*vec2(1./4.7, 11.) + .6).rgb;
+    base = min(bed(lay, more(at, place.y, place.w, high)) + wide.r*.50 + tiny.g*.10 + tiny.b*.10, mix(-.05, .3, high) - .18*(1. - high)*(1. - tiny.g));  // holes stay open even where it is thick
+    if (base > -.34) {
+      // The view walks into the foam, and then towards the sun over it.
+      float deep = mix(.14, .30, high), grain = max(.04, pixel*1.4), t = 0.; vec2 off = vec2(0.);
+      vec2 slide = vec2(dot(way, side), dot(way, ahead)*stream.z)/max(facing, .22)*deep;
+      if (dist < 80.) for (float above = 1.; t < 1.; t += .24) {
+        float h = 1. - t - thick(slide*t);
+        if (h <= 0.) { t -= .24*clamp(-h/max(above - h, 1e-4), 0., 1.); break; }
+        above = h;
+      }
+      off = slide*min(t, 1.);
+      float f = thick(off);
+      vec3 m = normalize(level_ + (side*(f - thick(off + vec2(grain, 0.))) + ahead*(f - thick(off + vec2(0., grain*stream.z))))*deep/grain*1.3 + (side*tilt.x + ahead*tilt.y)*.5);
+      vec2 up_ = vec2(dot(sun, side), dot(sun, ahead)*stream.z);
+      float shaded = smoothstep(.0, .4, thick(off + up_*deep*1.6) - .3 - f);
+      float web = wide.r*.50 + tiny.b*.2 + f*.36, clump = texture(noise, vec3(u/7., lay.y*12., .35)).r;
+      vec3 white = vec3(.82)*((SHADE*(1.05 + .75*m.y) + vec3(.32, .20, .11)*max(dot(m, sun) + .3, 0.)*(.4 + .6*clouds))*(.35 + web)*(.35 + 1.4*clump)*sees*(1. - .3*shaded) + through_*.7
+        + SUNLIGHT*sunny*.40*max((dot(m, sun) + .10)/1.10, 0.)*(1. - shaded)
+        + SUNLIGHT*.075*high*exp(-abs(place.y)/2.5)*web*texture(noise, vec3(u/5., lay.y*24., .6)).r);
+      sunHere = dot(sunny, vec3(.3333));
+      white += through(vec3(.86, .92, .88), m, at, .12*f*(1.4 - f));  // thin foam glows against the sun
+      c = mix(c*(1. - .35*f*(1. - f)), white, f*(.55 + .45*f));
+    }
     color = vec4(haze(c, way, dist), 1.);
-  }`, { uniforms: { net: { value: lace() }, ridge: shared.ridge, D: { value: new THREE.Vector2(...D) }, rock: { value: new THREE.Vector2(...ROCK) } } }), { casts: false });  // a million points with waves: too many for the shadow maps
+  }`, { uniforms: { net: { value: lace() } } }), { casts: false });  // too many points for the shadow maps
 
 { // the lighthouse on its rock
   const rough = relief(5, { octaves: 6, ridges: .8 }), size = 120, wide = 64, stone = new THREE.PlaneGeometry(wide, wide, size, size).rotateX(-Math.PI/2), spot = stone.attributes.position;
@@ -282,12 +378,26 @@ add(ocean, paint(`${MOTION}${LUMP}
     spot.setY(i, -4 + 15*smooth(27, 5, r)**.8 + 4*rough(x*.09, z*.09)*smooth(30, 20, r)*smooth(2, 9, r));
   }
   stone.computeVertexNormals();
-  const [x, z] = ROCK, base = 10.5, white = [.36, .35, .33], dark = [.05, .045, .045];
-  solid(stone, [.045, .042, .040], { at: [x, 0, z], rough: .8 });
+  const [x, z] = ROCK, base = 10.5, dark = [.05, .045, .045];
+  // Relief that still shows from this far: cracks and ledges in the rock, weathered plaster on the tower.
+  const rugged = (geometry, y, grain, deep, tint) => add(geometry, paint(
+    'out vec3 at, up; void main() { at = (modelMatrix*vec4(position, 1.)).xyz; up = normal; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }',
+    `in vec3 at, up; out vec4 color;
+     ${relieved(`float grain(vec3 at) { ${grain} }`, deep, 900)}
+     void main() { vec3 p = at, normal = grained(p, normalize(up), false); vec4 n = texture(noise, p*.09); ${tint} color = vec4(lit(tint, normal, p, 1.), 1.); }`),
+    { stands: true }).position.set(x, y, z);
+  rugged(stone, 0, `vec3 q = at + 3.*textureLod(noise, at*.045, 0.).rgb; float ledge = fract(q.y*.42 + q.x*.10);
+    return DEEP*clamp(textureLod(noise, q*vec3(.05, .035, .05), 0.).a*.75 + ledge*.35 + (textureLod(noise, q*.13, 0.).b - .5)*.5 - .12, 0., 1.);`, 1.3, `
+     float wet = smoothstep(7., 1.5, p.y + 3.*(n.r - .5));
+     vec3 tint = mix(vec3(.085, .072, .062), vec3(.15, .13, .09), smoothstep(.45, .62, n.b))*(.55 + .8*n.r)*mix(1., .38, wet);
+     float runs = texture(noise, vec3(p.x*.13, p.y*.05 + time, p.z*.13)).b + .4*texture(noise, vec3(p.x*.4, p.y*.11 + time*2., p.z*.4)).r;  // water runs off again
+     tint = mix(tint, vec3(.62), smoothstep(.76, .92, runs + .22*wet)*smoothstep(13., 5., p.y));`);
+  const plaster = 'return DEEP*clamp(textureLod(noise, at*vec3(.16, .05, .16), 0.).r*.6 + textureLod(noise, at*.33, 0.).b*.5, 0., 1.);';
+  const stains = '*(1. - .5*smoothstep(.45, .68, texture(noise, p*vec3(.22, .022, .22)).b))*mix(.55, 1., smoothstep(11., 17., p.y));';
+  rugged(new THREE.CylinderGeometry(2.3, 3.6, 17, 48, 1).translate(0, 8.5, 0), base + 1, plaster, .16, `vec3 tint = vec3(.52, .50, .46)${stains}`);
+  rugged(new THREE.CylinderGeometry(2.86, 3.11, 3.6, 48), base + 9.6, plaster, .16, `vec3 tint = vec3(.46, .06, .04)${stains}`);
+  rugged(new THREE.CylinderGeometry(4.6, 5, 2.4, 40), base, plaster, .3, 'vec3 tint = vec3(.17, .16, .145)*(.5 + n.r);');
   const part = (geometry, tint, y, more) => solid(geometry, tint, { at: [x, base + y, z], ...more });
-  part(new THREE.CylinderGeometry(4.6, 5, 2.4, 40), [.16, .15, .14], 0);
-  part(new THREE.CylinderGeometry(2.3, 3.6, 17, 48, 1).translate(0, 8.5, 0), white, 1, { rough: .12 });
-  part(new THREE.CylinderGeometry(2.86, 3.11, 3.6, 48), [.34, .05, .035], 9.6);
   part(new THREE.CylinderGeometry(3.3, 2.5, .7, 40), dark, 18.2);
   part(new THREE.CylinderGeometry(1.7, 1.7, 2.6, 24), [.3, .2, .1], 19.8, { light: [5, 3.2, 1.3] });
   for (let i = 0; i < 12; i++) part(new THREE.BoxGeometry(.12, 2.6, .12).translate(1.75, 0, 0), dark, 19.8, { turn: [0, i*Math.PI/6, 0] });
@@ -298,7 +408,7 @@ add(ocean, paint(`${MOTION}${LUMP}
        float r = length(q), beam = .25 + 2.2*pow(.5 + .5*cos(TURN*2.*time - 2.), 14.);
        color = vec4(vec3(1., .72, .38)*beam*(.05/(r*r + .02) + .5*exp(-abs(q.y)*60.)/(abs(q.x)*3. + .3))*smoothstep(1., .2, r)*.35, 0.);
      }`, { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, premultipliedAlpha: true }));
-  flash.position.set(x*.985, base + 19.8, z*.985);
+  flash.position.set(x*.985, LAMP[1], z*.985);
   part(new THREE.ConeGeometry(2.3, 1.7, 24), dark, 21.9);
   part(new THREE.SphereGeometry(.35, 12, 8), dark, 22.9);
   part(new THREE.CylinderGeometry(.05, .05, 2.4, 6), dark, 24);
@@ -338,11 +448,11 @@ const spray = ({ count, mist, from, wind, life, jump, size, veil = .22, bright =
       tone = vec4(force*smoothstep(0., .04, age)*pow(1. - age, 1.5)*(mist > .5 ? veil : min(1., pixels/1.5)), chance.z*7., age, 1.);
       gl_PointSize = mist > .5 ? pixels : max(pixels, 1.5);
       gl_Position = projectionMatrix*viewMatrix*vec4(p, 1.);
-      if (tone.x < .004) gl_Position = vec4(9., 9., 9., 1.);
+      if (tone.x < .016) gl_Position = vec4(9., 9., 9., 1.);
     }`, `
     in vec4 tone; in vec3 way; out vec4 color; uniform float mist, bright;
     void main() {
-      vec2 q = gl_PointCoord*2. - 1.; float r = dot(q, q), rag = texture(noise, vec3(q*.16 + tone.y, tone.y*.37 + tone.z*.15)).g;
+      vec2 q = gl_PointCoord*2. - 1.; float r = dot(q, q), rag = dot(texture(noise, vec3(q*.21 + tone.y, tone.y*.37 + tone.z*.15)).ga, vec2(.65, .35));
       if (r > 1.) discard;
       float veil = tone.x*(mist > .5 ? (1. - r)*(1. - r)*smoothstep(.36, .72, rag)*2.2 : 1. - r*r);
       float toward = max(dot(normalize(way), sun), 0.);
@@ -355,22 +465,25 @@ const spray = ({ count, mist, from, wind, life, jump, size, veil = .22, bright =
   cloud.renderOrder = mist ? 5 : 6;
   world.add(cloud);
 };
-const lip = (low, high, end = 1000) => () => {
-  const c = Math.floor(next()**.8*end), k = (TIP_ROW + Math.floor(low + (high - low)*next()*next()))*COLUMNS + c;
-  return { at: place.subarray(3*k, 3*k + 3), wave: [along[2*k], flow[4*k + 1]] };
+const lip = (low, high, end = 280) => () => {
+  let c;
+  do c = next()*COLUMNS | 0; while (across[c] < 30 || across[c] > end || next()*.42 > across[c + 1] - across[c]);
+  const k = (FRONT + Math.floor(low + (high - low)*next()*next()))*COLUMNS + c;
+  return { at: place.subarray(3*k, 3*k + 3), wave: [along[3*k], flow[4*k + 1]] };
 };
-spray({ count: 60000, mist: true, from: lip(4, 40), wind: [-13, 1, -7], life: [2, 4], jump: [14, .9], size: [.8, 7] });
-spray({ count: 240000, mist: false, from: lip(0, 40), wind: [-11, 0, -6], life: [3, 6], jump: [14, 1.8], size: [.05, .16] });
+spray({ count: 26000, mist: true, from: lip(4, 40), wind: [-13, 1, -7], life: [2, 4], jump: [14, .9], size: [.8, 7], veil: .38 });
+spray({ count: 130000, mist: false, from: lip(0, 40), wind: [-11, 0, -6], life: [3, 6], jump: [14, 1.8], size: [.05, .16] });
 // Water that falls from the lip.
-spray({ count: 30000, mist: true, from: lip(-3, 4, 640), wind: [5, 0, 2], life: [4, 6], jump: [1, 4], size: [.4, 2.4], veil: .08, bright: .5 });
-spray({ count: 120000, mist: false, from: lip(-3, 4, 640), wind: [6, 0, 3], life: [4, 7], jump: [2, 4.6], size: [.04, .20], bright: .6 });
-const surf = () => {  // where the sea hits the rock
-  const a = next()*2*Math.PI, x = Math.cos(a), z = Math.sin(a);
-  return { at: [ROCK[0] + x*(27 + 5*next()), .5, ROCK[1] + z*(19 + 5*next())], wave: [a*9, 0] };
+spray({ count: 22000, mist: true, from: lip(-3, 4, 162), wind: [5, 0, 2], life: [4, 6], jump: [1, 4], size: [.4, 2.4], veil: .08, bright: .5 });
+spray({ count: 70000, mist: false, from: lip(-3, 4, 162), wind: [6, 0, 3], life: [4, 7], jump: [2, 4.6], size: [.04, .20], bright: .6 });
+const surf = ends => () => {  // where the sea hits the rock. ends: only at the two that stick out to the sides
+  let a;
+  do a = next()*2*Math.PI; while (ends && Math.abs(Math.sin(a) + .25) > .45);
+  return { at: [ROCK[0] + Math.cos(a)*(27 + 5*next()), .5, ROCK[1] + Math.sin(a)*(19 + 5*next())], wave: [a*30, 0] };
 };
-spray({ count: 26000, mist: true, from: surf, wind: [-5, 0, -2], life: [3, 4], jump: [16, 3.8], size: [.8, 4.5], veil: .09 });
-spray({ count: 16000, mist: true, from: surf, wind: [-3, 0, -1], life: [3, 5], jump: [5, 2.4], size: [1, 4], veil: .16 });
-spray({ count: 20000, mist: false, from: surf, wind: [-3, 0, -2], life: [3, 5], jump: [18, 4.4], size: [.06, .2] });
+spray({ count: 9000, mist: true, from: surf(true), wind: [-6, 0, -2], life: [3, 4], jump: [20, 4.4], size: [1, 5], veil: .2 });
+spray({ count: 9000, mist: true, from: surf(false), wind: [-3, 0, -1], life: [3, 5], jump: [6, 2.6], size: [1.4, 5], veil: .16 });
+spray({ count: 14000, mist: false, from: surf(true), wind: [-4, 0, -2], life: [3, 5], jump: [21, 4.6], size: [.05, .13] });
 
 shoot({ behind: BEHIND, exposure: 1, glow: .12 });
 </script>
