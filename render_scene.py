@@ -7,6 +7,7 @@ import argparse
 import fcntl
 import http.server
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -86,7 +87,12 @@ def render(scene: str, take, width: int, height: int, frames: int, samples: int,
     words, environment = browser()
     # There is one graphics chip, so one draws at a time. Between two frames others get their turn.
     turn = open(CACHE/"lock", "w")
-    fcntl.flock(turn, fcntl.LOCK_EX)
+    try:
+        fcntl.flock(turn, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("waiting for another render", flush=True)
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        print("drawing", flush=True)
 
     def share(index, body):
         fcntl.flock(turn, fcntl.LOCK_UN)
@@ -121,6 +127,7 @@ def main() -> None:
     parser.add_argument("--still", metavar="FRAMES", help="only these frames, as PNGs next to the output: 0 or 0,96")
     parser.add_argument("--output", type=Path, help="default: pictures/videos/<scene>.mp4")
     options = parser.parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # so that the browser is closed as well
     width, height = (int(part) for part in options.size.split("x"))
     output = options.output or HERE/f"pictures/videos/{options.scene}.mp4"
     started = time.monotonic()
@@ -137,7 +144,7 @@ def main() -> None:
     encoder = subprocess.Popen(
         ["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{width}x{height}", "-r", str(FPS),
          "-i", "-", "-vf", "vflip,scale=out_color_matrix=bt709:out_range=tv", "-c:v", "libx264", "-preset", "veryfast",
-         "-crf", "15", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+         "-crf", "15", "-g", "300", "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
          "-movflags", "+faststart", str(part)], stdin=subprocess.PIPE)
 
     def add(index, body):

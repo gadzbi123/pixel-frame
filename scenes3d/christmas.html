@@ -1,0 +1,756 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>christmas</title>
+<style>html, body { margin: 0; background: #000 }</style>
+<script type="importmap">{"imports": {"three": "/three/build/three.module.js"}}</script>
+<script type="module">
+// Christmas Eve in the mountains: a great lit fir beside a timber cabin, a village in the valley below.
+import { THREE, width, height } from './stage.js';
+import { mergeGeometries } from '/three/examples/jsm/utils/BufferGeometryUtils.js';
+import { studio, relief } from './kit.js';
+
+const camera = new THREE.PerspectiveCamera(42, width/height, .3, 60000);
+camera.position.set(0, 2.2, 0);
+camera.rotation.set(.092, 0, 0, 'YXZ');
+
+const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a)/(b - a))); return t*t*(3 - 2*t); };
+const roll = relief(9, { octaves: 4 }), crest = relief(4, { octaves: 9, ridges: .85, fade: .48 }), knoll = relief(15, { octaves: 5 });
+
+const TREE = [4.7, 0, -15.6], TALL = 8.3;
+const CABIN = [-9.6, 0, -25.5], FACING = -.38, HALF = [3.3, 4.3], WALL = 2.9, RIDGE = 5.9, PORCH = HALF[0] + 1.55;  // half its width and length
+const STABLE = [4.5, 0, -43];
+const SLEDGE = [2.15, 0, -13.7], LAMPS = [[-2.15, -10.6], [-4.35, -17.6], [2.95, -12.7]];
+const placed = ([x, y, z], [cx, cy, cz] = CABIN, a = FACING) => [cx + x*Math.cos(a) + z*Math.sin(a), cy + y, cz - x*Math.sin(a) + z*Math.cos(a)];
+const inCabin = (x, z) => { const [dx, dz] = [x - CABIN[0], z - CABIN[2]], [c, s] = [Math.cos(FACING), Math.sin(FACING)]; return [dx*c - dz*s, dx*s + dz*c]; };
+
+// The trodden path: from beside the camera to the cabin door, with a branch to the tree.
+const door = placed([HALF[0] + 1.6, 0, .4]);
+const steps = new Map();  // by square metre
+for (const line of [[[1.5, -3], [.6, -8], [-1.4, -14], [-3.0, -19.5], [door[0], door[2]]], [[-.3, -11], [1.2, -13.4], [2.5, -14.6]]]) {
+  const curve = new THREE.CatmullRomCurve3(line.map(p => new THREE.Vector3(p[0], 0, p[1]))), all = curve.getSpacedPoints(Math.round(curve.getLength()/.36));
+  all.forEach((p, i) => {
+    const q = all[Math.min(i + 1, all.length - 1)], o = all[Math.max(i - 1, 0)], a = Math.atan2(q.x - o.x, q.z - o.z);
+    const step = [p.x, p.z, Math.sin(a), Math.cos(a), i%2 ? .15 : -.15];
+    for (let j = -1; j < 2; j++) for (let k = -1; k < 2; k++) {
+      const square = (Math.floor(p.x) + j)*1000 + Math.floor(p.z) + k;
+      steps.set(square, [...steps.get(square) ?? [], step]);
+    }
+  });
+}
+const trodden = (x, z) => {  // how deep feet have pressed the snow here
+  let near = 9, foot = 0;
+  for (const [px, pz, s, c, side] of steps.get(Math.floor(x)*1000 + Math.floor(z)) ?? []) {
+    const dx = x - px, dz = z - pz;
+    near = Math.min(near, Math.hypot(dx, dz));
+    const across = dx*c - dz*s - side, sole = Math.hypot((dx*s + dz*c)/.17, across/.085), heel = Math.hypot((dx*s + dz*c + .21)/.12, across/.07);
+    foot = Math.max(foot, 1 - smooth(.55, 1.15, Math.min(sole, heel)));
+  }
+  return .15*(1 - smooth(.25, .75, near)) + .085*foot;
+};
+const ground = (x, z) => {
+  const d = Math.hypot(x, z), far = -z;
+  let y = d < 400 ? .34*roll(x*.06, z*.06) + .12*roll(x*.23, z*.23 + 5) : 0;
+  if (d < 70) {
+    y += .034*roll(x*.9, z*1.3);
+    const [cx, cz] = inCabin(x, z), wall = Math.max(cx - PORCH, -cx - HALF[0], Math.abs(cz) - HALF[1]);
+    y += (.10 - y)*smooth(3, .3, wall) + .22*smooth(1.1, .1, wall)*smooth(-.7, -.1, wall)*(cx > HALF[0] ? smooth(.6, 1.5, Math.abs(cz - .4)) : 1);
+    const r = Math.hypot(x - TREE[0], z - TREE[2]);
+    y += .16*Math.exp(-(((r - 2.6)/.8)**2)) - .14*Math.exp(-r*r/2.2);
+    return y - trodden(x, z) - 8.5*smooth(30, 200, d);
+  }
+  const side = smooth(90, 420, Math.abs(x + 30*roll(z*.004, 3)) - far*.10)*smooth(70, 260, d), rise = smooth(480, 1700, far), hill = Math.max(.55*side, rise);
+  y += 40*smooth(250, 540, far) - 8.5*smooth(30, 200, d);
+  if (hill > 0) y += 200*(.55 + .45*knoll(x*.0016, z*.0016))*hill + 6*knoll(x*.012, z*.012)*(side + smooth(330, 700, far));
+  const peak = smooth(3400, 9500, far + 1400*(far > 2000 && knoll(x*.0003, 1)));
+  return peak > 0 ? y + peak*(500 + 2350*(.5 + .5*crest(x*.00019 + 7.3, z*.00019 + 1.1))) : y;
+};
+for (const place of [TREE, STABLE, SLEDGE]) place[1] = ground(place[0], place[2]);
+
+// Lights ------------------------------------------------------------------------
+
+// Panes of the cabin: middle, half width, half height, and which wall: 1 looks along local x, 0 along local z.
+const PANES = [[-1.35, 1.55, HALF[1], .62, .58, 0], [1.35, 1.55, HALF[1], .62, .58, 0], [0, 4.1, HALF[1], .42, .42, 0],
+               [HALF[0], 1.55, 2.7, .70, .58, 1], [HALF[0], 1.55, -2.2, .70, .58, 1]];
+const vec3 = v => `vec3(${v.map(n => n.toFixed(4)).join(',')})`, vec4 = v => `vec4(${v.map(n => n.toFixed(4)).join(',')})`;
+const out = side => side ? [Math.cos(FACING), 0, -Math.sin(FACING)] : [Math.sin(FACING), 0, Math.cos(FACING)];
+const lanterns = [...LAMPS.map(([x, z]) => [x, ground(x, z) + .17, z, .34]), [...placed([HALF[0] + .32, 2.05, 1.35]), .9], [STABLE[0], STABLE[1] + 1.95, STABLE[2] + .1, 5.0]];
+const EAVES = [[[4.92, 2.15, 5.1], [4.92, 2.15, -5.1]], [[0, 5.7, 5.17], [-4.05, 2.0, 5.17]], [[0, 5.7, 5.17], [3.3, 2.75, 5.17]], [[3.3, 2.75, 5.17], [4.85, 2.2, 5.17]]].map(line => line.map(p => placed(p)));
+const village = [[-34, -238], [-17, -262], [-2, -238], [6, -300], [22, -322], [-31, -312], [34, -352], [9, -368], [-9, -335], [46, -388], [122, -300]].map(([x, z]) => [x, ground(x, z) + 4, z, 24]);
+
+const HOUSES = [[-40, -252, .5, 1], [-27, -250, -.4, 0], [-43, -290, .3, 0], [-24, -292, .6, 1], [-36, -330, -.5, 0], [-16, -300, -.3, 0], [8, -318, .5, 0], [19, -338, -.5, 1], [31, -366, .4, 0], [14, -384, .3, 1],
+                [40, -396, -.6, 0], [2, -372, -.5, 0], [-12, -352, .5, 1], [27, -412, -.3, 0], [-20, -396, .4, 0], [50, -404, .5, 1], [124, -314, -.5, 1], [136, -330, .4, 0]];  // x, z, turned by, 1 for two floors
+
+const AIR = `
+const vec3 SUNLIGHT = vec3(.10, .16, .34)*.55;  // the moon, behind us
+const vec3 DUSK = vec3(.032, .072, .144);
+const vec3 WARM = vec3(1., .45, .12), CAST = vec3(1., .40, .085);  // a lamp, and what it makes of the things around it
+const float FAR = 9000.;
+float open(vec3 at) { return 1.; }
+vec4 beat() { return .78 + .22*sin(TURN*vec4(3., 4., 5., 6.)*time + vec4(0., 2., 4., 1.)); }  // four strings of lights
+float flicker(float n) { return .90 + .06*sin(TURN*(17.*time + n)) + .04*sin(TURN*(29.*time + n*2.7)); }
+vec3 sky(vec3 way) {
+  float up = max(way.y, 0.), toward = max(dot(normalize(way.xz), normalize(vec2(-.10, -1.))), 0.);
+  vec3 c = mix(vec3(.095, .140, .25), vec3(.026, .068, .165), smoothstep(0., .24, up));
+  c = mix(c, vec3(.0065, .023, .064), smoothstep(.12, .55, up));
+  c += vec3(.95, .36, .13)*.85*pow(toward, 9.)*exp(-up*15.) + vec3(.42, .16, .22)*.55*pow(toward, 4.)*exp(-up*7.5);
+  return c;
+}
+const vec3 PANE[${PANES.length}] = vec3[](${PANES.map(p => vec3(placed(p))).join(',')});
+const vec3 PANE_OUT[${PANES.length}] = vec3[](${PANES.map(p => vec3(out(p[5]))).join(',')});
+const vec2 PANE_SIZE[${PANES.length}] = vec2[](${PANES.map(p => `vec2(${p[3]}, ${p[4]})`).join(',')});
+const vec4 LANTERN[${lanterns.length}] = vec4[](${lanterns.map(vec4).join(',')});
+const vec4 VILLAGE[${village.length}] = vec4[](${village.map(vec4).join(',')});
+const vec3 EAVE[${2*EAVES.length}] = vec3[](${EAVES.flat().map(vec3).join(',')});
+const vec3 TREE = ${vec3(TREE)};
+float falls(vec3 normal, vec3 way) { return max((dot(normal, way) + .22)/1.22, 0.); }
+// What all the lamps of the scene give a surface.
+vec3 lamps(vec3 at, vec3 normal) {
+  float sum = 0.;
+  if (at.z < -75.) {
+    for (int i = 0; i < ${village.length}; i++) {
+      vec3 way = VILLAGE[i].xyz - at; float d = dot(way, way) + 3.;
+      sum += VILLAGE[i].w*falls(normal, way/sqrt(d))/d;
+    }
+    return CAST*sum;
+  }
+  vec2 aside = at.xz - TREE.xz; float r = length(aside), power = dot(beat(), vec4(.25));
+  power *= mix(.22, 1., smoothstep(.7, 2.5, r));
+  for (int i = 0; i < 6; i++) {  // the tree: a pillar of light as wide as its boughs
+    float h = .7 + 1.25*float(i), wide = 2.25*(1. - h/8.4);
+    vec3 way = TREE + vec3(aside.x*min(1., wide/r), h, aside.y*min(1., wide/r)) - at; float d = dot(way, way) + .35;
+    sum += .56*wide*power*falls(normal, way/sqrt(d))/d;
+  }
+  for (int i = 0; i < ${PANES.length}; i++) {
+    vec3 way = at - PANE[i], outward = PANE_OUT[i]; float front = dot(way, outward);
+    if (front < .05) continue;
+    float d = dot(way, way) + .15, l = sqrt(d);
+    sum += 1.5*PANE_SIZE[i].x*PANE_SIZE[i].y*front/l*falls(normal, -way/l)/d;  // the glowing pane as a whole
+    // and a lamp in the room, which throws the shape of the window on the snow
+    vec3 lamp = PANE[i] - outward*1.7 + vec3(0., .75, 0.), ray = at - lamp; float t = 1.7/(1.7 + front);
+    vec3 hit = lamp + ray*t - PANE[i]; vec2 p = abs(vec2(dot(hit, vec3(outward.z, 0., -outward.x)), hit.y)), size = PANE_SIZE[i];
+    float soft = .03 + .10*(1. - t);
+    vec2 edge = smoothstep(size + soft, size - soft, p)*(1. - .75*smoothstep(.05 + soft, .05 - soft*.4, p));
+    float far = dot(ray, ray);
+    sum += 9.*edge.x*edge.y*falls(normal, -ray/sqrt(far))/far;
+  }
+  for (int i = 0; i < ${lanterns.length}; i++) {
+    vec3 way = LANTERN[i].xyz - at; float d = dot(way, way) + .09;
+    float roof = i == 4 ? smoothstep(.12, -.12, at.y - ${(STABLE[1] + 2.75).toFixed(3)} + .46*abs(at.x - ${STABLE[0].toFixed(3)})) : 1.;  // the stable keeps its light inside
+    sum += LANTERN[i].w*roof*flicker(float(i)*.37)*falls(normal, way/sqrt(d))/d;
+  }
+  for (int i = 0; i < ${2*EAVES.length}; i += 2) {  // strings of lights along the eaves
+    vec3 line = EAVE[i + 1] - EAVE[i], way = EAVE[i] + line*clamp(dot(at - EAVE[i], line)/dot(line, line), 0., 1.) - at; float d = length(way) + .12;
+    sum += .055*falls(normal, way/d)/(d*(1. + .4*d));
+  }
+  return CAST*sum;
+}
+// How much of the sky a place sees: less under the boughs, along walls and under the eaves.
+float hollow(vec3 at) {
+  if (at.z < -75.) return 1.;
+  vec2 q = at.xz - TREE.xz, p = at.xz - ${`vec2(${CABIN[0]}, ${CABIN[2]})`};
+  p = abs(vec2(p.x*${Math.cos(FACING).toFixed(4)} - p.y*${Math.sin(FACING).toFixed(4)}, p.x*${Math.sin(FACING).toFixed(4)} + p.y*${Math.cos(FACING).toFixed(4)})) - vec2(${HALF});
+  float wall = length(max(p, 0.));
+  return (1. - .72*exp(-dot(q, q)/3.2)*smoothstep(3., 0., at.y))*(1. - .55*exp(-wall*1.1)*smoothstep(3.6, 2.6, at.y));
+}
+#define SHADE (DUSK*hollow(at) + lamps(at, normal)/(1.3 + .7*normal.y))
+// Things that stand in the snow darken it: middle, half width across and along, turned.
+float contact(vec2 at) {
+  float c = 1.;
+  vec2 p = at - vec2(${(SLEDGE[0] - .18).toFixed(3)}, ${(SLEDGE[2] + .16).toFixed(3)}); p = vec2(p.x*.81 - p.y*.58, p.x*.58 + p.y*.81);
+  c *= 1. - .62*smoothstep(1.35, .25, length(p/vec2(.95, .55)));
+  for (int i = 0; i < ${LAMPS.length}; i++) c *= 1. - .75*smoothstep(.24, .08, length(at - LANTERN[i].xz));
+  return c;
+}
+vec3 grain(vec3 at, vec3 normal, float size) {  // the soft unevenness of a snow surface
+  vec4 a = texture(noise, at*size), b = texture(noise, at*size*5.1);
+  return normalize(normal + (vec3(a.r, a.b, b.r) - .5)*.34 + (vec3(b.r, b.b, b.a) - .5)*.22);
+}`;
+
+const { next, paint, add, firs, shoot } = await studio({ camera, sun: [-.62, .50, .60], air: AIR });
+const PLAIN = 'out vec3 at, normal_; void main() { vec4 p = modelMatrix*vec4(position, 1.); at = p.xyz; normal_ = mat3(modelMatrix)*normal; gl_Position = projectionMatrix*viewMatrix*p; }';
+
+const SKY = `
+vec3 behind(vec3 way, float dither) {
+  vec3 c = sky(way);
+  if (way.y > .0) {
+    vec2 p = way.xz/(way.y + .16);
+    float a = textureLod(noise, vec3(p.x*.13 + .1, p.y*.30, .2 + .03*sin(TURN*time)), 0.).r, b = textureLod(noise, vec3(p.x*.5 + a*.5, p.y*1.4, .6 + .03*cos(TURN*time)), 0.).b;
+    float veil = smoothstep(.50, .80, a*.75 + b*.33)*smoothstep(.02, .10, way.y)*smoothstep(.50, .15, way.y);
+    float toward = pow(max(dot(normalize(way.xz), normalize(vec2(-.10, -1.))), 0.), 7.);
+    c = mix(c, mix(vec3(.040, .055, .125), vec3(.62, .22, .17)*exp(-way.y*4.), toward), veil*.62);
+  }
+  return c;
+}`;
+
+// Snow --------------------------------------------------------------------------
+
+// A curved sheet of points: at(u, v) gives each one for u and v from 0 to 1.
+const sheet = (columns, rows, at) => {
+  const points = new Float32Array((columns + 1)*(rows + 1)*3), index = [];
+  for (let j = 0, k = 0; j <= rows; j++) for (let i = 0; i <= columns; i++, k += 3) {
+    points.set(at(i/columns, j/rows), k);
+    if (i && j) { const c = k/3; index.push(c, c - 1, c - columns - 1, c - 1, c - columns - 2, c - columns - 1); }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(points, 3));
+  geometry.setIndex(index);
+  geometry.computeVertexNormals();
+  return geometry;
+};
+const snow = paint(PLAIN, `
+float speck(vec2 p) { vec3 q = fract(vec3(p.xyx)*.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y)*q.z); }
+in vec3 at, normal_; out vec4 color;
+void main() {
+  float far = length(at - eye); vec3 n = normalize(normal_), c = vec3(.84, .87, .91);
+  if (far < 80.) {
+    vec4 broad = texture(noise, at*vec3(.21, .3, .34));
+    n = grain(at, normalize(n + (vec3(broad.r, .5, broad.b) - .5)*.62), .9);
+    float size = exp2(ceil(log2(far*.0008)));  // crystals that happen to face the light
+    c *= 1. + 1.3*step(.9988 - .002*broad.g, speck(floor(at.xz/size)))*smoothstep(40., 10., far);
+  } else {
+    vec4 a = texture(noise, at*.0011), b = texture(noise, at*.0075, -1.), d = texture(noise, at*.05, -1.);
+    float steep = 1. - n.y, high = smoothstep(500., 1500., at.y);
+    n = normalize(n + (vec3(b.r, 0., b.b) - vec3(.5, 0., .5))*.7*high + (vec3(d.r, 0., d.b) - vec3(.5, 0., .5))*.35);
+    float rock = smoothstep(.30, .52, steep + .35*(b.r - .5) + .25*(d.a - .4))*high;
+    float wood = smoothstep(.46, .56, a.r + .3*(b.g - .4))*smoothstep(300., 700., far)*(1. - smoothstep(330., 620., at.y + 300.*(b.r - .5)));
+    c = mix(mix(c, vec3(.055, .075, .085)*(.5 + 1.3*d.a), wood*.45), vec3(.12, .12, .14), rock);
+  }
+  if (far < 25.) c *= contact(at.xz);
+  color = vec4(lit(c, n, at, 1.), 1.);
+}`);
+const terrain = (from, to, rows, columns) => add(sheet(columns, rows, (u, v) => {
+  const d = from*Math.pow(to/from, v), a = (u - .5)*1.28, x = Math.sin(a)*d, z = -Math.cos(a)*d;
+  return [x, ground(x, z), z];
+}), snow);
+terrain(6, 75, 580, 620);
+terrain(70, 3400, 340, 640);
+terrain(3300, 17000, 520, 700);
+
+// A cushion of snow, w by l metres and t thick, round at its rim. on(x, z): what it lies on.
+const cushion = (w, l, t, { on = () => 0, at = [0, 0, 0], cells = [24, 24], uneven = .12 } = {}) => {
+  const bend = (v, e) => Math.sign(v)*Math.abs(v)**e;
+  return sheet(...cells, (u, v) => {
+    const a = (1 - u)*Math.PI, b = v*Math.PI, x = bend(Math.cos(a), .42)*w/2, z = bend(Math.cos(b), .42)*l/2, rim = (Math.sin(a)*Math.sin(b))**.42;
+    const wx = x*(1 + uneven*.35*roll((at[2] + z)*.9, at[0])*Math.min(1, .5/w)), wz = z*(1 + uneven*.3*roll((at[0] + x)*.9, at[2])*Math.min(1, .5/l));
+    return [at[0] + wx, at[1] + on(x, z) + t*rim*(1 + uneven*2.2*roll((at[0] + x)*.8 + 3, (at[2] + z)*.8)), at[2] + wz];
+  });
+};
+
+// Firs close by: every bough with its shoots, and snow lying along them -------------
+
+const gather = () => ({ root: [], way: [], look: [], warm: [] });
+const fir = ([x, y, z], tall, { wide = .27, coarse = 1, lights = 0, white = .8 } = {}) => {
+  const shoots = gather(), loads = gather(), tips = [], rings = Math.round(tall*4.2/coarse**.6), fat = Math.min(Math.max(coarse, .62), 1.4), V = (...v) => new THREE.Vector3(...v);
+  const put = (list, p, way, long, thick, deep, own, facing) => {
+    list.root.push(p.x, p.y, p.z); list.way.push(way.x*long, way.y*long, way.z*long); list.look.push(thick, deep, own, facing);
+  };
+  for (let i = 0; i < rings; i++) {
+    const h = .045 + .945*Math.pow(i/rings, .97), full = wide*tall*(1 - h)**1.02 + .035, turn = i*2.4 + next();
+    for (let b = 0, count = 7; b < count; b++) {
+      const a = turn + (b + .55*next())/count*2*Math.PI, long = full*(.78 + .34*next()), rise = -.16 + .80*h**1.4 + .22*(next() - .5), y0 = tall*(h + .012*next());
+      const side = V(-Math.sin(a), 0, Math.cos(a)), bough = s => V(Math.cos(a)*long*s*Math.cos(rise), y0 + long*(s*Math.sin(rise) - .30*s*s + .20*s**4), Math.sin(a)*long*s*Math.cos(rise));
+      const pieces = Math.max(4, Math.round(long/(.10*coarse)));
+      for (let k = Math.floor(pieces*.16); k < pieces; k++) {
+        const s = k/pieces, p = bough(s), along = bough(s + 1/pieces).sub(p), size = along.length(); along.divideScalar(size);
+        put(shoots, p, along, size*1.35, .040*coarse, s, next(), a);
+        if (s > .2 && h < .95 && next() < white) put(loads, p.clone().add(V(0, .012, 0)), along, size*1.7, (.045 + .06*(1 - s)*Math.min(1, long))*(.7 + .6*next())*fat, s, next(), a);
+        for (const hand of [-1, 1]) {
+          const l1 = Math.min(.70, .42*long*(1 - s)**.8 + .10*coarse*Math.min(1, long*1.6))*(.7 + .5*next()), q0 = p.clone().addScaledVector(along, next()*size);
+          const way = along.clone().multiplyScalar(.66).addScaledVector(side, hand*.76).add(V(0, -.16 + .22*next(), 0)).normalize(), flat = V(-way.z, 0, way.x).normalize();
+          put(shoots, q0, way, l1, .036*coarse, s, next(), a);
+          tips.push({ p: q0.clone().addScaledVector(way, l1*.92), s: Math.hypot(q0.x, q0.z)/full });
+          if (l1 > .13*coarse && h < .95 && next() < white*.85) put(loads, q0.clone().addScaledVector(way, l1*.10).add(V(0, .014, 0)), way, l1*(.6 + .35*next()), (.028 + .075*l1)*(.7 + .6*next())*fat, s, next(), a);
+          const twigs = Math.floor(l1/(.052*coarse));
+          for (let j = 1; j < twigs; j++) {
+            const l2 = (.36*l1*(1 - j/twigs) + .05*coarse)*(.7 + .6*next()), turned = (j%2 ? 1 : -1);
+            put(shoots, q0.clone().addScaledVector(way, l1*j/twigs), way.clone().multiplyScalar(.72).addScaledVector(flat, turned*.70).add(V(0, .30*(next() - .5), 0)).normalize(), l2, .030*coarse, s + .1, next(), a);
+          }
+        }
+      }
+    }
+  }
+  put(shoots, V(0, tall*.955, 0), V(.01, 1, 0), tall*.05, .045*coarse, 1, .5, 0);  // the leader
+  const strung = [], balls = [];
+  const scatter = (list, count, gap, make) => {
+    for (let tries = 0; list.length < count && tries < count*60; tries++) {
+      const tip = tips[Math.floor(next()*tips.length)];
+      if (tip.s < .50 || list.some(o => o.p.distanceToSquared(tip.p) < gap*gap)) continue;
+      list.push(make(tip.p.clone()));
+    }
+  };
+  if (lights) {
+    scatter(strung, lights, .19, p => ({ p: p.add(V(p.x, 0, p.z).normalize().multiplyScalar(.02)).add(V(0, .03, 0)), string: Math.floor(next()*4) }));
+    scatter(balls, 90, .42, p => ({ p: p.add(V(p.x*.02, -.09, p.z*.02)) }));
+  }
+  for (const list of [shoots, loads, balls]) {  // what the lights nearby give each piece
+    const many = list === balls ? balls.length : list.root.length/3, warm = new Float32Array(many*4);
+    for (let i = 0; lights && i < many; i++) {
+      const [px, py, pz] = list === balls ? balls[i].p.toArray() : [0, 1, 2].map(c => list.root[3*i + c] + list.way[3*i + c]*.5);
+      for (const { p, string } of strung) {
+        const d = (p.x - px)**2 + (p.y - py)**2 + (p.z - pz)**2;
+        if (d < 1.4) warm[4*i + string] += .0085/(d + .012) - .006;
+      }
+    }
+    list.warm = warm;
+  }
+  const spread = (geometry, list) => {
+    const own = new THREE.InstancedBufferGeometry();
+    own.setAttribute('position', geometry.attributes.position); own.setIndex(geometry.index);
+    for (const [name, size] of [['root', 3], ['way', 3], ['look', 4], ['warm', 4]]) own.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(list[name]), size));
+    own.instanceCount = list.root.length/3;
+    return own;
+  };
+  const place = { uniforms: { foot: { value: new THREE.Vector3(x, y, z) }, own: { value: lights ? 1 : 0 }, coarse: { value: coarse } } };
+  add(spread(BLADES, shoots), paint(`${FRAME}
+    out vec3 at, normal_, warm_; out vec3 leaf; out float deep;
+    void main() {
+      float a = position.z*3.14159/3., s = sin(a), c = cos(a);
+      vec3 across = side*c + up*s;
+      at = foot + root + way*position.x + across*position.y*look.x;
+      normal_ = normalize(out_*.8 + up*.55 + cross(axis, across)*.35); leaf = vec3(position.xy, look.z); deep = clamp(look.y, 0., 1.); warm_ = glowing(at, normal_);
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `
+    in vec3 at, normal_, warm_; in float deep; out vec4 color; uniform float coarse; uniform vec3 foot;
+    void main() {
+      float v = abs(leaf.y);
+      vec3 n = normalize(normal_), tint = mix(vec3(.018, .040, .026), vec3(.050, .085, .042), leaf.z)*(.75 + .6*v);
+      float frost = smoothstep(.55, .95, texture(noise, at*1.7).r + .35*leaf.z)*deep;
+      tint = mix(tint, vec3(.55, .60, .68), frost*.55);
+      vec3 cold = SUNLIGHT*max(dot(n, sun), 0.)*.42*deep + DUSK*(1.3 + .7*n.y)*mix(.16, 1., deep*deep);
+      color = vec4(haze(tint*(cold + warm_*mix(.5, 1., deep)), normalize(at - eye), length(at - eye)), 1.);
+    }`, { ...place, thin: true, cut: `in vec3 leaf;
+    bool cut() {  // the gaps between the needles
+      float v = abs(leaf.y), rim = min(1., 6.*(1.02 - leaf.x))*min(1., .35 + 3.*leaf.x), needle = abs(fract(leaf.x*9. - v*1.4 + leaf.z*7.) - .5)*2.;
+      return v > rim*(.72 + .3*fract(leaf.z*31. + floor(leaf.x*9. - v*1.4)*.37)) || v > .22 && needle > 1.12 - .62*v;
+    }` }));
+  add(spread(coarse > 1 ? LOAD_FAR : LOAD, loads), paint(`${FRAME}
+    out vec3 at, normal_, warm_; out float deep, crown;
+    void main() {
+      float a = position.y*3.14159, q = position.x, s = sin(a), c = -cos(a);
+      vec4 lump = textureLod(noise, (foot + root + way*q)*1.9 + look.z, 0.);
+      float wide = look.x*pow(max(sin(3.14159*pow(q, .85)), 0.), .55)*(.55 + 1.1*lump.r), tall = wide*(.55 + .7*lump.b);
+      at = foot + root + way*q + side*c*wide + up*(s*tall - .30*c*c*wide) - vec3(0., .25*look.x*q*q, 0.);
+      normal_ = normalize(side*c*.9 + up*(s + .12) + axis*(q - .45)*1.1 + out_*.18); deep = clamp(look.y + .15, 0., 1.); crown = s; warm_ = glowing(at, normal_);
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `
+    in vec3 at, normal_, warm_; in float deep, crown; out vec4 color; uniform vec3 foot;
+    void main() {
+      vec3 n = grain(at, normalize(normal_), 2.3); float form = mix(.38, 1., smoothstep(0., .75, crown));  // darker towards its lower rim
+      vec3 cold = SUNLIGHT*max(dot(n, sun), 0.)*.42*deep + DUSK*(1.1 + .9*n.y)*mix(.25, 1., deep);
+      color = vec4(haze(vec3(.84, .87, .91)*form*(cold + warm_*(.62 + .55*dot(n, normalize(vec3(at.xz - foot.xz, 1.6).xzy)))), normalize(at - eye), length(at - eye)), 1.);
+    }`, place));
+  const trunk = [new THREE.CylinderGeometry(.008*tall, .022*tall, tall*.96, 10).translate(0, tall*.48, 0)];
+  if (tall > 3) trunk.push(new THREE.ConeGeometry(wide*tall*.36, tall*.86, 14).translate(0, tall*.50, 0));  // no seeing through the middle
+  add(mergeGeometries(trunk).translate(x, y, z), paint(PLAIN, `in vec3 at, normal_; out vec4 color; uniform float own;
+    void main() { vec4 a = texture(noise, at*vec3(2.1, 5., 2.1)); color = vec4(vec3(.030, .045, .026)*(.3 + 1.6*a.a)*(DUSK*.5 + CAST*own*.34*smoothstep(.35, .7, a.b)), 1.); }`, place));
+  return { strung, balls };
+};
+const FRAME = `${AIR}
+in vec3 root, way; in vec4 look, warm; uniform vec3 foot; uniform float own;
+#define axis normalize(way)
+#define side normalize(cross(axis, vec3(0., 1., .001)))
+#define up cross(side, axis)
+#define out_ vec3(cos(look.w), .15, sin(look.w))
+vec3 glowing(vec3 at, vec3 normal) { return own > .5 ? CAST*dot(warm, beat()) : lamps(at, normal); }
+`;
+const BLADES = new THREE.BufferGeometry(), LOAD = sheet(6, 6, (u, v) => [u, v, 0]), LOAD_FAR = sheet(3, 4, (u, v) => [u, v, 0]);
+{
+  const corner = [], index = [];
+  for (let b = 0; b < 3; b++) for (const [u, v] of [[0, -1], [1, -1], [1, 1], [0, 1]]) corner.push(u, v, b);
+  for (let b = 0; b < 12; b += 4) index.push(b, b + 1, b + 2, b, b + 2, b + 3);
+  BLADES.setAttribute('position', new THREE.Float32BufferAttribute(corner, 3));
+  BLADES.setIndex(index);
+}
+const great = fir(TREE, TALL, { lights: 620, white: .62 });
+for (const [x, z, tall] of [[-21.5, -31, 13], [-17.2, -37, 15], [-25, -36, 14], [-13.5, -40, 12.5], [-29, -42, 16], [-8.6, -39, 9], [16.5, -27, 12], [20.5, -31, 15], [14.2, -34, 9.5], [24, -36, 13], [18, -40, 14], [12.2, -26, 5.5]])
+  fir([x, ground(x, z) - .1, z], tall, { coarse: 2.3, wide: .21 + .05*next(), white: .9 });
+for (const [x, z, tall] of [[-6.9, -11.3, 2.0], [-5.5, -11.0, .95], [6.8, -10.9, 1.35]]) fir([x, ground(x, z) - .1, z], tall, { coarse: .42, wide: .32, white: .95 });
+
+// The lights, the glass balls and the star of the great fir ----------------------------
+
+const many = (geometry, list, sizes) => {
+  const own = new THREE.InstancedBufferGeometry();
+  for (const name of ['position', 'normal']) own.setAttribute(name, geometry.attributes[name]);
+  own.setIndex(geometry.index);
+  for (const [name, size] of Object.entries(sizes)) own.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap(o => o[name])), size));
+  own.instanceCount = list.length;
+  return own;
+};
+const bulb = (body, more = {}) => paint(`${AIR}
+  in vec4 spot; in vec2 own; out vec2 disc; out vec3 shine; uniform float wide;
+  void main() {
+    vec4 p = viewMatrix*vec4(spot.xyz, 1.);
+    float soft = beat()[int(own.x)], alone = .82 + .30*sin(TURN*((2. + floor(own.y*5.))*time + own.y*17.));  // some twinkle more than others
+    disc = position.xy; shine = WARM*vec3(1., 1.15, 1.3)*soft*alone;
+    p.xyz *= 1. - .15*step(2., wide)/length(p.xyz);  // the glow lies in front of the twigs around it
+    p.xy += position.xy*spot.w*wide; gl_Position = projectionMatrix*p;
+  }`, `in vec2 disc; in vec3 shine; out vec4 color; void main() { float r = min(length(disc), 1.); color = vec4(${body}, 1.); }`, more);
+// Bulbs: [x, y, z] and the string each hangs on. A small bright core, and the glow round it.
+const light = (list, size) => {
+  const each = list.map(({ p, string }) => ({ spot: [...p, size*(.8 + .4*next())], own: [string, next()] })), spots = geometry => many(geometry, each, { spot: 4, own: 2 });
+  add(spots(new THREE.CircleGeometry(1, 12)), bulb('shine*(3. + 9.*(1. - r*r))', { uniforms: { wide: { value: 1 } } }), { casts: false });
+  add(spots(new THREE.PlaneGeometry(2, 2)), bulb('shine*(.75*exp(-r*r*22.) + .20*exp(-r*5.))*(1. - r*r)', { uniforms: { wide: { value: 9 } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })).renderOrder = 4;
+};
+light(great.strung.map(({ p, string }) => ({ p: [p.x + TREE[0], p.y + TREE[1], p.z + TREE[2]], string })), .024);
+add(many(new THREE.SphereGeometry(1, 20, 14), great.balls.map(({ p }) => ({ spot: [p.x + TREE[0], p.y + TREE[1], p.z + TREE[2], .062 + .022*next()], own: [next(), next()] })), { spot: 4, own: 2 }), paint(
+  'in vec4 spot; in vec2 own; out vec3 at, normal_; out vec2 kind; void main() { at = spot.xyz + position*spot.w; normal_ = position; kind = own; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }', `
+  in vec3 at, normal_; in vec2 kind; out vec4 color;
+  void main() {
+    vec3 n = normalize(normal_), way = normalize(at - eye), r = reflect(way, n);
+    vec3 dye = kind.x < .62 ? vec3(.62, .022, .018) : vec3(.80, .42, .10);
+    float edge = .06 + .94*pow(1. + dot(way, n), 5.), glints = smoothstep(.60, .74, texture(noise, r*.85 + kind.y*5.).a);
+    float spark = 0.;
+    for (int i = 0; i < 4; i++) { float a = kind.y*40. + float(i)*1.9; spark += pow(max(dot(r, normalize(vec3(cos(a), .25 + .9*sin(a*2.3), .9))), 0.), 220.); }  // the bulbs around it
+    vec3 seen = (r.y > 0. ? sky(r)*1.2 : WARM*.22 + DUSK*1.4)*(.35 + .65*step(0., dot(r.xz, at.xz - TREE.xz))) + WARM*(glints*3.4 + spark*30.);
+    color = vec4(dye*WARM*.24 + seen*mix(dye, vec3(1.), edge), 1.);
+  }`));
+{
+  const corner = [], tip = TALL + .30;
+  for (let i = 0; i < 10; i++) for (const face of [-1, 1]) {
+    const edge = j => { const a = j*Math.PI/5, r = j%2 ? .135 : .335; return [Math.sin(a)*r, tip + Math.cos(a)*r, 0]; };
+    corner.push(...edge(i), ...edge(i + 1), 0, tip, face*.09);
+  }
+  const star = new THREE.BufferGeometry();
+  star.setAttribute('position', new THREE.Float32BufferAttribute(corner, 3));
+  star.computeVertexNormals();
+  add(star.rotateY(-.12).translate(...TREE), paint(PLAIN, `in vec3 at, normal_; out vec4 color;
+    void main() { float n = abs(dot(normalize(normal_), normalize(vec3(-.5, .75, .45)))); color = vec4(vec3(1., .47, .085)*(.55 + 2.7*n*n*n)*(.93 + .07*sin(TURN*3.*time)), 1.); }`));
+}
+
+// The cabin -----------------------------------------------------------------------
+
+const wood = (tint, along, { logs = 0 } = {}) => paint(`out vec3 at, normal_, own; void main() { own = position; vec4 p = modelMatrix*vec4(position, 1.); at = p.xyz; normal_ = mat3(modelMatrix)*normal; gl_Position = projectionMatrix*viewMatrix*p; }`, `
+  in vec3 at, normal_, own; out vec4 color;
+  void main() {
+    vec3 grainy = own*${vec3(along)};
+    vec4 a = texture(noise, grainy), b = texture(noise, grainy*3.1);
+    vec3 c = ${vec3(tint)}*(.45 + .9*a.r + .5*(b.b - .5))*(1. - .55*smoothstep(.62, .70, a.b + .3*(b.r - .5)));
+    ${logs ? `c *= mix(.16, 1., smoothstep(0., .30, abs(fract(own.y/${logs.toFixed(3)} + .5) - .5)*2. < 1. ? 1. - abs(fract(own.y/${logs.toFixed(3)}) - .5)*2. : 0.));` : ''}
+    vec3 n = normalize(normal_ + (b.rgb - .5)*.35);
+    color = vec4(lit(c, n, at, .7) + c*CAST*.022, 1.);
+  }`);
+const LONG = .05, ALONG_X = [LONG*3, 2.3, 2.3], ALONG_Y = [2.3, LONG*3, 2.3], ALONG_Z = [2.3, 2.3, LONG*3];
+const settle = (mesh, place = CABIN, a = FACING) => { mesh.position.set(...place); mesh.rotation.y = a; return mesh; };
+const box = (x0, y0, z0, x1, y1, z1) => new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0).translate((x0 + x1)/2, (y0 + y1)/2, (z0 + z1)/2);
+// A board from one point to another, seen along z.
+const slant = (x0, y0, x1, y1, thick, z0, z1) => new THREE.BoxGeometry(Math.hypot(x1 - x0, y1 - y0), thick, z1 - z0).rotateZ(Math.atan2(y1 - y0, x1 - x0)).translate((x0 + x1)/2, (y0 + y1)/2, (z0 + z1)/2);
+const [HX, HZ] = HALF, LEFT = -HX - .75, ENDS = HZ + .8, slope = (RIDGE - WALL)/HX;
+const roof = x => x < HX ? RIDGE - Math.abs(x)*slope : WALL - (x - HX)*.34;
+{
+  const LOG = .26, across = [], along = [];
+  for (let i = 0; i*LOG < RIDGE - .3; i++) {
+    const y = (i + .5)*LOG, half = y < WALL ? HX + .32 : Math.max(.1, (RIDGE - y)/slope);
+    across.push(new THREE.CylinderGeometry(.148, .148, half*2, 12).rotateZ(Math.PI/2).translate(0, y, HZ));
+    if (y < WALL) for (const x of [-HX, HX]) along.push(new THREE.CylinderGeometry(.148, .148, HZ*2 + .64, 12).rotateX(Math.PI/2).translate(x, y, 0));
+  }
+  settle(add(mergeGeometries(across), wood([.42, .235, .125], ALONG_X, { logs: LOG })));
+  settle(add(mergeGeometries(along), wood([.42, .235, .125], ALONG_Z, { logs: LOG })));
+
+  const boards = [slant(0, RIDGE + .06, LEFT, roof(LEFT) + .06, .12, -ENDS, ENDS), slant(0, RIDGE + .06, HX, WALL + .06, .12, -ENDS, ENDS), slant(HX, WALL + .06, PORCH, roof(PORCH) + .06, .12, -ENDS, ENDS)];
+  for (const z of [-ENDS, ENDS]) boards.push(slant(0, RIDGE + .02, LEFT, roof(LEFT) + .02, .24, z - .04, z + .04), slant(0, RIDGE + .02, HX, WALL + .02, .24, z - .04, z + .04), slant(HX, WALL + .02, PORCH, roof(PORCH) + .02, .24, z - .04, z + .04));
+  boards.push(box(PORCH - .10, roof(PORCH) - .24, -ENDS + .1, PORCH + .05, roof(PORCH) - .02, ENDS - .1), box(HX, .0, -HZ, PORCH - .05, .16, HZ));
+  settle(add(mergeGeometries(boards), wood([.13, .070, .036], ALONG_Z)));
+
+  const posts = [];
+  for (const z of [-HZ + .1, -1.0, 1.75, HZ - .1]) posts.push(box(PORCH - .27, 0, z - .09, PORCH - .09, roof(PORCH), z + .09));
+  const rails = [];
+  for (const [z0, z1] of [[-HZ + .1, -1.0], [1.75, HZ - .1]]) {
+    rails.push(box(PORCH - .23, .98, z0, PORCH - .13, 1.07, z1), box(PORCH - .22, .30, z0, PORCH - .14, .37, z1));
+    for (let z = z0 + .22; z < z1; z += .22) posts.push(box(PORCH - .205, .3, z - .025, PORCH - .155, 1, z + .025));
+  }
+  settle(add(mergeGeometries(posts), wood([.26, .145, .078], ALONG_Y)));
+  settle(add(mergeGeometries(rails), wood([.26, .145, .078], ALONG_Z)));
+
+  const frames = [], glass = [], sills = [];
+  for (const [x, y, z, w, h, side] of PANES) {
+    const parts = [box(-w - .13, -h - .13, 0, -w, h + .13, .27), box(w, -h - .13, 0, w + .13, h + .13, .27), box(-w, h, 0, w, h + .13, .27), box(-w - .2, -h - .16, 0, w + .2, -h, .36), box(-.028, -h, .1, .028, h, .205), box(-w, -.022, .1, w, .022, .205)];
+    const pane = new THREE.PlaneGeometry(2*w, 2*h).translate(0, 0, .17);
+    for (const part of [...parts, pane]) { if (side) part.rotateY(Math.PI/2); part.translate(x, y, z); }
+    frames.push(...parts); glass.push(pane);
+    const ledge = cushion(2*w + .36, .30, .10, { at: [0, y - h, 0], cells: [16, 10] }).translate(0, 0, .25);
+    sills.push((side ? ledge.rotateY(Math.PI/2) : ledge).translate(x, 0, z));
+  }
+  // The door, with a window of its own.
+  frames.push(box(HX, .16, -.18, HX + .22, 2.36, -.05), box(HX, .16, .85, HX + .22, 2.36, .98), box(HX, 2.24, -.18, HX + .22, 2.38, .98), box(HX, .16, -.05, HX + .165, 2.24, .85));
+  settle(add(mergeGeometries(frames), wood([.115, .058, .030], ALONG_Y)));
+  settle(add(mergeGeometries(glass), paint('out vec3 at; out vec2 uv1; void main() { uv1 = uv; vec4 p = modelMatrix*vec4(position, 1.); at = p.xyz; gl_Position = projectionMatrix*viewMatrix*p; }', `
+    in vec3 at; in vec2 uv1; out vec4 color;
+    void main() {
+      vec2 p = uv1*2. - 1.; float fold = .5 + .5*sin(p.x*46. + 2.*sin(p.y*2.));
+      float drape = smoothstep(.42, .50, abs(p.x) + .16*p.y*p.y - .10*p.y);  // drawn-back curtains
+      vec3 room = WARM*mix(1.5, 2.9, smoothstep(-1., .6, p.y))*(1. + .7*exp(-dot(p - vec2(.1, .45), p - vec2(.1, .45))*3.))*(.82 + .4*texture(noise, vec3(uv1*.8, at.x*.1)).r);
+      color = vec4(mix(room, vec3(1., .36, .12)*(1.15 + .45*fold), drape*.85)*(.96 + .04*sin(TURN*7.*time + at.x)), 1.);
+    }`)));
+  settle(add(mergeGeometries(sills), snow));
+
+  const lid = cushion(PORCH - LEFT + .30, 2*ENDS + .3, .60, { cells: [110, 70], uneven: .10,
+    on: x => { const q = x + (PORCH + LEFT)/2; return (q > HX ? roof(q) : RIDGE + .16 - Math.sqrt(q*q + .12)*slope) + .10; } });
+  settle(add(lid.translate((PORCH + LEFT)/2, 0, 0), snow));
+}
+
+
+const smoky = placed([1.35, 7.35, -1.7]);  // where the smoke leaves the chimney
+{
+  const stone = paint(`out vec3 at, normal_, own; void main() { own = position; vec4 p = modelMatrix*vec4(position, 1.); at = p.xyz; normal_ = mat3(modelMatrix)*normal; gl_Position = projectionMatrix*viewMatrix*p; }`, `
+    in vec3 at, normal_, own; out vec4 color;
+    void main() {  // rough courses of field stone
+      vec4 a = texture(noise, own*1.7), bent = texture(noise, own*.55);
+      vec2 p = vec2(own.x + own.z, own.y) + (bent.rb - .5)*.42;
+      float row = floor(p.y/.24), side = p.x/(.30 + .22*dice(vec2(row, 7.))) + dice(vec2(row, 3.));
+      vec2 cell = vec2(floor(side), row), f = abs(fract(vec2(side, p.y/.24)) - .5)*2.;
+      float joint = smoothstep(1., .72, max(f.x, f.y) + .3*(a.b - .5));
+      color = vec4(lit(mix(vec3(.05), mix(vec3(.44, .38, .32), vec3(.30, .31, .34), dice(cell + 9.))*(.45 + .95*dice(cell)), joint)*(.7 + .7*(a.r - .3)), normalize(normal_ + (a.rgb - .5)*.9), at, 1.), 1.);
+    }`);
+  settle(add(mergeGeometries([box(.95, 3.6, -2.15, 1.75, 7.1, -1.25), box(.87, 6.9, -2.23, 1.83, 7.12, -1.17)]), stone));
+  settle(add(mergeGeometries([cushion(1.0, .34, .20, { at: [1.35, 7.1, -2.10], cells: [16, 10] }), cushion(1.0, .30, .17, { at: [1.35, 7.1, -1.29], cells: [16, 10] })]), snow));
+
+  // Icicles along the eaves, in uneven company.
+  const ice = [];
+  for (let z = -ENDS; z < ENDS; z += .05 + .16*next()) {
+    const long = .06 + .42*Math.pow(next(), 2.4)*(.4 + .6*Math.abs(Math.sin(z*1.7)));
+    ice.push(new THREE.ConeGeometry(.012 + .032*long, long, 6).rotateX(Math.PI).translate(PORCH + .08, roof(PORCH) - .05 - long/2, z));
+  }
+  settle(add(mergeGeometries(ice), paint(PLAIN, `in vec3 at, normal_; out vec4 color;
+    void main() { vec3 n = normalize(normal_), way = normalize(at - eye); float edge = pow(1. - abs(dot(n, way)), 2.);
+      color = vec4(lit(vec3(.30, .36, .42), n, at, 1.) + (sky(reflect(way, n)) + lamps(at, n)*.8)*(.15 + .6*edge), 1.); }`)));
+
+  // A string of lights along the eaves, and a wreath between the windows.
+  const string = [];
+  for (let z = -ENDS; z <= ENDS; z += .30) string.push([PORCH + .07, roof(PORCH) - .16 - .05*Math.abs(Math.sin(z*2.6)), z]);
+  for (let x = LEFT; x < PORCH; x += .24) string.push([x, roof(x) - .17 - .04*Math.abs(Math.sin(x*3.3)), ENDS + .07]);
+  light(string.map((p, i) => ({ p: placed(p), string: i%4 })), .021);
+  const wreath = [];
+  for (let i = 0; i < 700; i++) {
+    const a = next()*2*Math.PI, r = .33 + .055*(next() + next() + next() - 1.5), leaf = new THREE.PlaneGeometry(.018, .13).rotateX(next()*6).rotateZ(a + .6*next() + .3);
+    wreath.push(leaf.translate(Math.cos(a)*r, 1.72 + Math.sin(a)*r, HZ + .20 + .07*next()));
+  }
+  settle(add(mergeGeometries(wreath), paint(PLAIN, 'in vec3 at, normal_; out vec4 color; void main() { color = vec4(lit(vec3(.07, .16, .05), normalize(normal_), at, 1.) + CAST*.004, 1.); }')));
+  const berries = [];
+  for (let i = 0; i < 15; i++) { const a = i*2.4; berries.push(new THREE.SphereGeometry(.028, 8, 6).translate(Math.cos(a)*(.30 + .06*next()), 1.72 + Math.sin(a)*(.30 + .06*next()), HZ + .28)); }
+  for (const hand of [-1, 1]) berries.push(new THREE.SphereGeometry(.09, 10, 8).scale(1.1, .6, .4).rotateZ(hand*.4).translate(hand*.09, 1.38, HZ + .29), box(-.03, -.24, 0, .03, 0, .01).rotateZ(hand*.28).translate(hand*.02, 1.37, HZ + .29));
+  settle(add(mergeGeometries(berries), paint(PLAIN, 'in vec3 at, normal_; out vec4 color; void main() { color = vec4(lit(vec3(.70, .02, .02), normalize(normal_), at, 1.) + vec3(.03, 0., 0.), 1.); }')));
+}
+
+// Lanterns: beside the door and along the path ---------------------------------------
+
+const iron = paint(PLAIN, 'in vec3 at, normal_; out vec4 color; void main() { color = vec4(lit(vec3(.045, .042, .042), normalize(normal_), at, 1.), 1.); }');
+const flame = paint('out vec3 at; out vec2 uv1; void main() { at = position; uv1 = uv; gl_Position = projectionMatrix*viewMatrix*vec4(position, 1.); }', `
+  in vec3 at; in vec2 uv1; out vec4 color;
+  void main() { vec2 p = (uv1 - vec2(.5, .36))*vec2(3.2, 2.1); color = vec4(WARM*(.9 + 9.*exp(-dot(p, p)*3.) + .8*(1. - uv1.y))*flicker(at.x*3.1), 1.); }`);
+for (const [x, y, z] of lanterns.slice(0, 4)) {
+  const w = .085, parts = [box(-w - .02, -.17, -w - .02, w + .02, -.14, w + .02), box(-w - .02, .13, -w - .02, w + .02, .155, w + .02), new THREE.ConeGeometry(w*1.45, .10, 4).rotateY(Math.PI/4).translate(0, .20, 0),
+                           new THREE.TorusGeometry(.04, .006, 6, 14).translate(0, .285, 0)];
+  for (const i of [-1, 1]) for (const j of [-1, 1]) parts.push(box(i*w - .010, -.15, j*w - .010, i*w + .010, .14, j*w + .010));
+  add(mergeGeometries(parts.map(g => g.index ? g.toNonIndexed() : g)).rotateY(.5).translate(x, y, z), iron);
+  add(box(-w + .012, -.14, -w + .012, w - .012, .13, w - .012).rotateY(.5).translate(x, y, z), flame);
+  if (y < 1.5) add(cushion(.21, .21, .07, { cells: [12, 12] }).translate(x, y + .165, z), snow);
+}
+
+// A fence, with snow on every rail -----------------------------------------------------
+
+{
+  const posts = [], rails = [], caps = [];
+  const line = [[-1.2, -30.5], [1.6, -29.6], [4.4, -28.4], [7.2, -26.9], [9.9, -25.0], [12.5, -22.7], [15.0, -20.0], [17.4, -17.0]];
+  line.forEach(([x, z], i) => {
+    const y = ground(x, z);
+    posts.push(new THREE.CylinderGeometry(.075, .085, 1.5, 9).rotateZ((next() - .5)*.10).translate(x, y + .42, z));
+    caps.push(cushion(.24, .24, .17, { at: [x, y + 1.15, z], cells: [12, 12] }));
+    if (!i) return;
+    const [ox, oz] = line[i - 1], a = new THREE.Vector3(ox, ground(ox, oz), oz), b = new THREE.Vector3(x, y, z), long = a.distanceTo(b);
+    for (const h of [.42, .86]) {
+      const from = a.clone().setY(a.y + h + (next() - .5)*.08), to = b.clone().setY(b.y + h + (next() - .5)*.08), middle = from.clone().lerp(to, .5), way = to.clone().sub(from);
+      const place = g => g.rotateZ(Math.asin(way.y/long)).rotateY(-Math.atan2(way.z, way.x)).translate(...middle);
+      rails.push(place(new THREE.CylinderGeometry(.045, .055, long + .1, 8).rotateZ(Math.PI/2)));
+      caps.push(place(cushion(long - .1, .13, .085, { at: [0, .03, 0], cells: [40, 8], uneven: .3 })));
+    }
+  });
+  add(mergeGeometries([...posts, ...rails]), wood([.16, .115, .085], [1.6, .6, 1.6]));
+  add(mergeGeometries(caps), snow);
+}
+
+const matt = (tint, more = '0.') => paint(PLAIN, `in vec3 at, normal_; out vec4 color;
+  void main() { vec3 c = ${vec3(tint)}; color = vec4(lit(c*(.7 + .6*texture(noise, at*.9).r), normalize(normal_), at, 1.) + c*CAST*${more}, 1.); }`);
+const pieces = (material, place, turn, list) => settle(add(mergeGeometries(list.map(g => { const own = g.index ? g.toNonIndexed() : g; own.deleteAttribute('uv'); return own; })), material), place, turn);
+
+// A stable beyond the fence: open to us, a lamp inside, a manger with the family round it ---
+
+{
+  const plank = wood([.24, .155, .088], ALONG_Y), beam = wood([.20, .125, .07], ALONG_X), top = x => 2.75 - Math.abs(x)*.46, posts = [], beams = [];
+  for (let x = -2.1; x < 2.1; x += .21) posts.push(box(x, 0, -2.6, x + .20, top(x + .1) + .12, -2.54));
+  for (const x of [-2.1, 2.1]) for (let z = -2.6; z < (x < 0 ? -.3 : -1.2); z += .21) posts.push(box(x - .03, 0, z, x + .03, top(2.1), z + .20));
+  for (const x of [-2.1, -.0, 2.1]) if (x) posts.push(box(x - .09, 0, -.09, x + .09, top(x), .09));
+  beams.push(box(-2.5, top(2.1) - .10, -.08, 2.5, top(2.1) + .06, .08), slant(0, 2.85, -2.7, 1.62, .13, -2.9, .5), slant(0, 2.85, 2.7, 1.62, .13, -2.9, .5));
+  pieces(plank, STABLE, .10, posts); pieces(beam, STABLE, .10, beams);
+  settle(add(cushion(5.7, 3.7, .38, { cells: [40, 24], uneven: .16, on: x => 2.98 - Math.sqrt(x*x + .1)*.46 }).translate(0, 0, -1.2), snow), STABLE, .10);
+  // Two figures, a hand high in the picture: one kneels, one stands with a staff.
+  const robe = (x, z, tall, lean) => new THREE.LatheGeometry([[.27, 0], [.25, .2], [.19, .55], [.18, .70], [.13, .79], [.05, .83]].map(([r, h]) => new THREE.Vector2(r*(.45 + .55*tall), h*tall)), 14).rotateX(lean).translate(x, .05, z);
+  const head = (x, y, z, r) => new THREE.SphereGeometry(r, 12, 10).scale(1, 1.18, 1).translate(x, y, z), hood = (x, y, z, r) => new THREE.SphereGeometry(r*1.22, 12, 10, 0, 6.3, 0, 1.75).rotateX(-.55).translate(x, y, z);
+  pieces(matt([.045, .10, .30]), STABLE, .10, [robe(-.62, -1.35, 1.0, .20), hood(-.60, .94, -1.13, .105)]);
+  pieces(matt([.15, .075, .04]), STABLE, .10, [robe(.68, -1.5, 1.6, .10), new THREE.CylinderGeometry(.015, .015, 1.75, 5).translate(.98, .9, -1.2)]);
+  pieces(matt([.34, .27, .18]), STABLE, .10, [hood(.67, 1.48, -1.34, .115)]);
+  pieces(matt([.50, .31, .20]), STABLE, .10, [head(-.59, .93, -1.12, .10), head(.66, 1.47, -1.33, .11)]);
+  const straw = [];
+  for (let i = 0; i < 900; i++) {
+    const high = next() < .35, x = high ? (next() - .5)*.85 : (next() - .5)*3.6, z = high ? -1.1 + .35*(next() - .5) : -1.3 + 2.2*(next() - .5);
+    straw.push(new THREE.PlaneGeometry(.02, .26).rotateX(1.2 + next()*.7).rotateY(next()*6.3).translate(x, (high ? .56 : .07) + .06*next(), z));
+  }
+  pieces(matt([.62, .44, .18]), STABLE, .10, straw);
+  pieces(plank, STABLE, .10, [box(-.42, .38, -1.28, .42, .54, -.92), box(-.36, 0, -1.2, -.30, .42, -1.0), box(.30, 0, -1.2, .36, .42, -1.0)]);
+  pieces(paint(PLAIN, 'out vec4 color; void main() { color = vec4(vec3(1., .62, .27)*2.6, 1.); }'), STABLE, .10, [new THREE.CapsuleGeometry(.075, .24, 4, 8).rotateZ(Math.PI/2).translate(0, .64, -1.1)]);
+}
+
+// A sledge with presents, left by the tree ------------------------------------------------
+
+{
+  const at = [SLEDGE[0], SLEDGE[1] - .03, SLEDGE[2]], a = .62, runners = [], slats = [];
+  for (const z of [-.23, .23]) {
+    const line = new THREE.CatmullRomCurve3([[-.62, .05], [-.2, .03], [.35, .03], [.62, .09], [.76, .22], [.72, .36], [.60, .37]].map(([x, y]) => new THREE.Vector3(x, y, z)));
+    runners.push(new THREE.TubeGeometry(line, 40, .017, 7));
+    for (const x of [-.45, .05, .5]) runners.push(box(x - .02, .03, z - .018, x + .02, .27, z + .018));
+  }
+  for (let i = 0; i < 5; i++) slats.push(box(-.66, .27, -.29 + i*.122, .60, .295, -.20 + i*.122));
+  pieces(matt([.36, .19, .09]), at, a, slats); pieces(matt([.20, .035, .03]), at, a, runners);
+  const boxes = { '.42,.020,.022': [], '.025,.13,.06': [], '.62,.52,.36': [] }, ribbon = { '.75,.46,.12': [], '.58,.03,.03': [] }, dust = [];
+  for (const [x, y, z, w, h, l, turn, paper, band] of [[-.32, .30, 0, .46, .26, .44, .1, 0, 0], [.20, .30, .03, .42, .36, .40, -.12, 1, 0], [-.30, .56, .02, .30, .20, .28, .5, 2, 1], [.22, .66, 0, .24, .16, .24, -.4, 0, 0], [.02, .0, .50, .34, .30, .32, .4, 2, 1], [.55, .0, .52, .26, .20, .26, -.3, 1, 0]]) {
+    const move = g => g.rotateY(turn).translate(x, y, z), bow = [];
+    for (const hand of [-1, 1]) bow.push(new THREE.TorusGeometry(.045, .013, 6, 12).scale(1.2, .75, 1).rotateZ(hand*.5).translate(hand*.05, h + .035, 0));
+    Object.values(boxes)[paper].push(move(box(-w/2, 0, -l/2, w/2, h, l/2)));
+    Object.values(ribbon)[band].push(...[box(-w/2 - .004, -.001, -.022, w/2 + .004, h + .004, .022), box(-.022, -.001, -l/2 - .004, .022, h + .005, l/2 + .004), ...bow].map(g => move(g)));
+    dust.push(move(cushion(w*.94, l*.94, .022, { at: [0, h, 0], cells: [14, 12], uneven: .5 })));
+  }
+  for (const [dye, list] of [...Object.entries(boxes), ...Object.entries(ribbon)]) pieces(matt(dye.split(',').map(Number)), at, a, list);
+  pieces(snow, at, a, dust);
+}
+
+// The village in the valley -------------------------------------------------------------
+
+{
+  const walls = [], tops = [], timber = [], panes = [];
+  const raise = (x, z, a, parts) => parts.forEach(([list, g]) => list.push((g.index ? g.toNonIndexed() : g).rotateY(a).translate(x, ground(x, z) - .4, z)));
+  const gable = (w, l, h, rise) => {
+    const front = new THREE.Shape([[-w/2, 0], [w/2, 0], [w/2, h], [0, h + rise], [-w/2, h]].map(p => new THREE.Vector2(...p)));
+    return new THREE.ExtrudeGeometry(front, { depth: l, bevelEnabled: false }).translate(0, 0, -l/2);
+  };
+  const house = (x, z, a, w, l, h, rise) => {
+    const parts = [[next() < .5 ? timber : walls, gable(w, l, h, rise)], [tops, cushion(w + 1.6, l + 1.8, .9, { cells: [20, 14], uneven: .05, on: q => h + rise + .1 - Math.sqrt(q*q + .3)*rise/(w/2) })]];
+    parts.push([walls, box(w*.18, h + rise*.4, -l*.2, w*.18 + .9, h + rise + 1.3, -l*.2 + .9)]);
+    for (const [side, across, depth] of [[0, w, l], [1, l, w]]) for (const up of h > 4.5 ? [1.7, 4.3] : [1.7]) {
+      const count = Math.floor(across/2.3);
+      for (let i = 0; i < count; i++) {
+        if (next() < .30) continue;
+        const pane = new THREE.PlaneGeometry(.95, 1.25).translate((i + .5 - count/2)*2.2, up, depth/2 + .06);
+        parts.push([panes, side ? pane.rotateY(a > 0 ? -Math.PI/2 : Math.PI/2) : pane]);
+      }
+    }
+    if (next() < .6) parts.push([panes, new THREE.PlaneGeometry(.9, 1.0).translate(0, h + rise*.35, l/2 + .06)]);
+    raise(x, z, a, parts);
+  };
+  for (const [x, z, a, big] of HOUSES)
+    house(x, z, a, 6.5 + 2*big, 8.5 + 3*next(), 3 + 2.6*big, 3.4 + big);
+  // The church: nave, tower, a tall spire, and arched windows full of light.
+  const arch = (w, h) => { const s = new THREE.Shape(); s.moveTo(-w/2, 0); s.lineTo(w/2, 0); s.lineTo(w/2, h - w/2); s.absarc(0, h - w/2, w/2, 0, Math.PI); s.lineTo(-w/2, 0); return new THREE.ShapeGeometry(s, 8); };
+  const parts = [[walls, gable(9, 19, 6.5, 6).translate(0, 0, -10)], [tops, cushion(10.6, 20.4, .9, { cells: [20, 14], uneven: .05, on: q => 12.7 - Math.sqrt(q*q + .3)*6/4.5 }).translate(0, 0, -10)],
+                 [walls, box(-2.6, 0, -1, 2.6, 15, 4.2)], [timber, new THREE.ConeGeometry(3.9, 13, 4).rotateY(Math.PI/4).translate(0, 21.4, 1.6)], [tops, new THREE.ConeGeometry(3.4, 11, 4).rotateY(Math.PI/4).translate(-.35, 21.4, 1.95)],
+                 [timber, box(-.09, 27.5, 1.5, .09, 30, 1.7)], [timber, box(-.7, 28.9, 1.5, .7, 29.1, 1.7)], [panes, arch(1.5, 3.1).translate(0, .4, 4.26)], [panes, arch(1.0, 2.2).translate(0, 7.6, 4.26)],
+                 [panes, arch(.8, 1.9).translate(-.75, 11.6, 4.26)], [panes, arch(.8, 1.9).translate(.75, 11.6, 4.26)]];
+  for (let i = 0; i < 5; i++) for (const side of [-1, 1]) parts.push([panes, arch(1.1, 3.4).rotateY(side*Math.PI/2).translate(side*4.56, 1.7, -3 - i*3.3)]);
+  raise(-5, -255, -.5, parts);
+  for (const [list, material] of [[walls, matt([.50, .46, .40])], [timber, matt([.13, .085, .055])], [tops, matt([.84, .87, .91])],
+                                  [panes, paint(PLAIN, 'in vec3 at, normal_; out vec4 color; void main() { color = vec4(WARM*(2.4 + 3.*dice(floor(at.xy*.4))), 1.); }')]]) {
+    pieces(material, [0, 0, 0], 0, list);
+  }
+}
+
+{ // woods on the slopes round the valley
+  const patch = relief(21, { octaves: 4 }), wild = (count, from, to, more) => {
+    const list = [];
+    for (let tries = 0; list.length < count && tries < 20*count; tries++) {
+      const d = from*Math.pow(to/from, next()), a = (next() - .5)*1.3, x = Math.sin(a)*d, z = -Math.cos(a)*d;
+      const room = patch(x*.005, z*.005) + .5*smooth(420, 700, d) + .6*smooth(75, 170, Math.abs(x) - d*.08) - .55;
+      if ([[-5, -258], [-1, -258], [3, -262], ...HOUSES].some(([hx, hz]) => z > hz - 8 && Math.abs(x/z - hx/hz) < .022)) continue;
+      if (room > .15*next() || d > 200 && next() < .012) list.push([x, ground(x, z) - .5, z, 9 + 14*next()]);
+    }
+    firs(list, { snow: .52, sway: .4, tints: [[.012, .024, .018], [.030, .050, .030]], ...more });
+  };
+  wild(3200, 120, 800, { boughs: 40 });
+  wild(12000, 800, 3400, { boughs: 14 });
+}
+
+// Air: smoke, stars, falling snow ---------------------------------------------------------
+
+add(new THREE.PlaneGeometry(9, 13).translate(smoky[0] + 2.4, smoky[1] + 6.3, smoky[2]), paint(
+  'out vec3 at; out vec2 uv1; void main() { at = position; uv1 = uv; gl_Position = projectionMatrix*viewMatrix*vec4(position, 1.); }', `
+  in vec3 at; in vec2 uv1; out vec4 color;
+  void main() {
+    float up = uv1.y*13., x = (uv1.x - .5)*9. + 2.4;
+    float bend = .13*up + .020*up*up + .055*up*sin(TURN*(up/6. - 2.*time)) + .022*up*sin(TURN*(up/2.4 - 5.*time) + 1.), wide = .20 + .15*up;
+    vec2 p = vec2(x - bend, up); float q = p.x/wide, loose = smoothstep(0., 2.5, up);
+    float a = texture(noise, vec3(p.x/6. + .4, up/6. - 2.*time, .35 + .06*sin(TURN*time))).r, b = texture(noise, vec3(p.x/4. + a*.3, up/4. - 3.*time, .7)).g, c = texture(noise, vec3(p.x/2.4 + a*.4, up/2.4 - 5.*time, .1)).a;
+    float body = 1. - q*q*.8 + loose*(1.9*(a - .5) + 1.7*(b - .42) + .8*(c - .42));
+    float veil = smoothstep(.0, 1.3 - .5*exp(-up*.5), body)*exp(-up*.13)*smoothstep(0., .25, up)*smoothstep(13., 7., up)*smoothstep(1., .75, abs(uv1.x*2. - 1.));
+    vec3 c0 = mix(vec3(.135, .165, .235), vec3(.075, .110, .185), smoothstep(0., 7., up))*(.70 + .6*b) + CAST*.05*exp(-up*.6);
+    color = vec4(c0, veil*.85);
+  }`, { transparent: true, depthWrite: false })).renderOrder = 5;
+
+{ // The snow in the air glows round every lamp: [x, y, z], radius, power
+  const spots = [[...placed([0, 1.7, HZ + .6]), 5.5, .030], [...placed([PORCH + .4, 1.6, 0]), 6, .034], [TREE[0], TREE[1] + 3.4, TREE[2] + 3, 7.5, .040], [TREE[0], TREE[1] + TALL + .3, TREE[2] + .3, 1.15, .12],
+                 [STABLE[0], STABLE[1] + 1.2, STABLE[2] + 1, 4.2, .07], [STABLE[0], STABLE[1] + .66, STABLE[2] - .8, .6, .5], ...lanterns.slice(0, 4).map(([x, y, z]) => [x, y, z + .2, .75, .22]),
+                 ...village.map(([x, y, z]) => [x, y, z + 1, 9, .16]), ...village.map(([x, y, z]) => [x, y, z + 1, .9, 4])];
+  add(many(new THREE.PlaneGeometry(2, 2), spots.map(spot => ({ spot: spot.slice(0, 4), power: spot[4] })), { spot: 4, power: 1 }), paint(
+    'in vec4 spot; in float power; out vec2 disc; out float strong; void main() { disc = position.xy; strong = power; vec4 p = viewMatrix*vec4(spot.xyz, 1.); p.xy += disc*spot.w; gl_Position = projectionMatrix*p; }',
+    'in vec2 disc; in float strong; out vec4 color; void main() { float r = length(disc); if (r > 1.) discard; color = vec4(CAST*vec3(1., 1.08, 1.4)*strong*(.75*exp(-r*r*5.) + .25*exp(-r*9.) - .006), 1.); }',
+    { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })).renderOrder = 6;
+}
+
+{ // stars, few near the glow and uneven in brightness
+  const list = [];
+  for (let i = 0; i < 1500; i++) {
+    const a = (next() - .5)*1.5, up = .10 + .55*next(), way = [Math.sin(a)*Math.cos(up), Math.sin(up), -Math.cos(a)*Math.cos(up)];
+    list.push({ way, own: [.05 + 1.1*Math.pow(next(), 7), next(), next()] });
+  }
+  list.push({ way: [.098, .345, -.93], own: [14, .5, .3] });  // and the one everybody looks at
+  add(many(new THREE.PlaneGeometry(2, 2), list, { way: 3, own: 3 }), paint(`
+    in vec3 way, own; out vec2 disc; out vec3 shine; out float ray;
+    void main() {
+      vec4 p = projectionMatrix*viewMatrix*vec4(eye + normalize(way)*50000., 1.);
+      float size = .0016 + .0007*min(own.x, 1.); ray = step(2., own.x);
+      if (ray > .5) size = .045;
+      disc = position.xy; shine = mix(vec3(1., .80, .58), vec3(.68, .84, 1.), own.y)*own.x*(1. + .35*sin(TURN*(floor(3. + 6.*own.z)*time + own.y)))*smoothstep(.09, .28, normalize(way).y);
+      p.xy += position.xy*size*vec2(projectionMatrix[0][0], projectionMatrix[1][1])*p.w*.42; gl_Position = p;
+    }`, `
+    in vec2 disc; in vec3 shine; in float ray; out vec4 color;
+    void main() {
+      float r = length(disc); if (r > 1.) discard;
+      float s = ray > .5 ? 1.1*exp(-r*r*900.) + .035*exp(-r*14.) + .055*exp(-abs(disc.x)*120.)*exp(-abs(disc.y)*7.) + .035*exp(-abs(disc.y)*120.)*exp(-abs(disc.x)*10.) : 1. - r*r;
+      color = vec4(shine*s, 1.);
+    }`, { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending })).renderOrder = 1;
+}
+
+{ // Snowflakes. Each belongs to a chain of flakes a fixed step apart, and every loop moves the chain on by one.
+  const list = [];
+  for (let i = 0; i < 3400; i++) {
+    const d = 1.1*Math.pow(38, Math.pow(next(), .72)), step = [1.0 + 1.3*next(), 9 + 4*next()], reach = d*.80 + 1.5, wide = d*1.6 + 2;
+    const x = (next() - .5)*wide - step[0]*.5, top = 2.2 + d*.5 + 1 + next()*step[1], own = [next(), next()], size = .0045 + .0070*next()**2 + .00018*d;
+    for (let y = top, k = 0; y > 2.2 - reach; y -= step[1], k++) list.push({ root: [x + k*step[0], y, -d], step, own: [...own, size] });
+  }
+  add(many(new THREE.PlaneGeometry(2, 2), list, { root: 3, step: 2, own: 3 }), paint(`${AIR}
+    in vec3 root, own; in vec2 step; out vec2 disc; out vec4 shine; out float crisp;
+    void main() {
+      float a = TURN*(floor(2. + own.x*4.)*time + own.y), sway = .05 + .16*own.y;
+      vec3 at = root + vec3(step.x*time + sway*sin(a), -step.y*time + .3*sway*sin(2.*a), sway*cos(a));
+      vec4 p = viewMatrix*vec4(at, 1.); float d = -p.z;
+      float blur = .017*abs(1. - d/15.), size = max(own.z + blur, .00065*d);  // out of focus close to the lens
+      disc = position.xy; crisp = own.z/size;
+      vec3 light = DUSK*2.2 + CAST*.045 + lamps(at, vec3(0.))*2.2;
+      shine = vec4(light, clamp(1.9*crisp*crisp + .22*crisp, 0., .9)*smoothstep(.7, 1.3, d));
+      p.xy += position.xy*size; gl_Position = projectionMatrix*p;
+    }`, `
+    in vec2 disc; in vec4 shine; in float crisp; out vec4 color;
+    void main() {
+      float r = length(disc); if (r > 1.) discard;
+      color = vec4(shine.rgb, shine.a*smoothstep(1., mix(.45, .1, crisp), r));
+    }`, { transparent: true, depthWrite: false })).renderOrder = 9;
+}
+
+shoot({ behind: SKY, exposure: 1.5, glow: .05, glowFrom: 1.5 });
+</script>

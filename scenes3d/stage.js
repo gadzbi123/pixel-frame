@@ -149,7 +149,7 @@ export async function film(scene) {
     renderer.clear();
     for (let i = 0; i < samples; i++) {
       const halton = (n, base) => { let f = 1, r = 0; for (n++; n > 0; n = n/base | 0) { f /= base; r += f*(n%base); } return r; };
-      const jitter = [halton(i, 2) - .5, halton(i, 3) - .5, (i + .5)/samples];
+      const jitter = [halton(i, 2) - .5, halton(i, 3) - .5, (i + .5)/samples, i];
       scene.camera.setViewOffset(width, height, jitter[0], jitter[1], width, height);
       scene.camera.updateMatrixWorld();
       const time = (frame + .5*(i + .5)/samples)/frames;  // the shutter is open for half of the time

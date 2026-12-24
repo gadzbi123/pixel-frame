@@ -6,14 +6,15 @@
 <script type="module">
 // A sunlit tornado at the end of a farm road, under a turning storm.
 import { THREE, width, height } from './stage.js';
-import { studio } from './kit.js';
+import { studio, relief } from './kit.js';
 
 const camera = new THREE.PerspectiveCamera(46, width/height, .25, 30000);
 camera.position.set(0, 1.75, 0);
 camera.rotation.set(.235, -.05, 0, 'YXZ');
 
-const { next, paint, add, solid, grass, trees, shoot } = await studio({
+const { next, solid, stones, grass, trees, land, shoot } = await studio({
   camera, sun: [-.86, .17, .48],  // low, behind the left shoulder
+  clouds: { height: 700, size: 420, cover: .42, drift: [150, -90], dark: .20 }, reach: 1500, scale: 4,
   air: `
 const vec3 SUNLIGHT = vec3(1., .66, .36)*7.;
 const vec3 SHADE = vec3(.125, .16, .175);
@@ -123,32 +124,50 @@ vec3 behind(vec3 way, float dither) {
 
 const road = z => 3.2 + Math.sin(z*.0045)*7 + z*.012;  // x of the middle of the road
 
-add(new THREE.PlaneGeometry(24000, 14000).rotateX(-Math.PI/2).translate(0, 0, -6900), paint(
-  'out vec3 at; void main() { at = position; gl_Position = projectionMatrix*viewMatrix*vec4(position, 1.); }', `
-  in vec3 at; out vec4 color;
-  void main() {
-    float d = length(at - eye), across = at.x - (3.2 + sin(at.z*.0045)*7. + at.z*.012);
-    vec4 broad = texture(noise, vec3(at.xz*.0011, .3)), close = texture(noise, vec3(at.xz*.05, .7), -1.5);
-    vec4 grit = texture(noise, vec3(at.xz*.45, .2), -2.), stones = texture(noise, vec3(at.xz*1.9, .55), -2.);
+const uneven = relief(3, { octaves: 5 }), dip = (v, at, wide) => Math.exp(-(((v - at)/wide)**2));
+land({
+  from: 1.3, to: 14000, fan: 2.1, rows: 500, columns: 600, deep: .034,
+  height: (x, z) => {  // two ruts, a grassy strip between them, and a shallow ditch on both sides
+    const a = Math.abs(x - road(z)), near = Math.min(1, 200/Math.hypot(x, z));
+    return near*(-.075*dip(a, .85, .30) + .02*dip(a, 0, .4) - .16*dip(a, 2.7, .6) + .05*uneven(x*.5, z*.5)*(a < 2.4 ? .6 : 1)) + (a > 3 ? .02 : 0);
+  },
+  grain: `float grain(vec3 at) {  // clods, gravel, and the odd stone
+    float clod = grit(at, .55).g, gravel = grit(at, 2.6).a, stone = smoothstep(.60, .78, grit(at, 1.15).a);
+    return DEEP*clamp(clod*.42 + gravel*.34 + stone*.55 - .12, 0., 1.);
+  }`,
+  tint: `vec3 tint(vec3 at, inout vec3 normal, float far) {
+    float across = at.x - (3.2 + sin(at.z*.0045)*7. + at.z*.012);
+    vec4 broad = texture(noise, vec3(at.xz*.0011, .3)), close = texture(noise, vec3(at.xz*.05, .7), -1.5), g = grit(at, .45), stones = grit(at, 1.9);
     // Fields: a patchwork of ripe wheat, stubble and green.
     float kind = dice(floor((at.xz + vec2(180., 0.))/vec2(420., 520.)));
-    vec3 crop = d < 330. || kind < .55 ? mix(vec3(.50, .32, .10), vec3(.66, .46, .17), broad.r) : kind < .8 ? vec3(.13, .17, .05) : vec3(.33, .24, .13);
-    crop *= .62 + .75*close.r*mix(1., .7, smoothstep(100., 900., d));
-    float rut = exp(-pow((abs(across) - .85)*3.2, 2.)), middle = exp(-across*across*7.), chip = smoothstep(.58, .75, stones.a);
-    vec3 dirt = mix(vec3(.36, .235, .14), vec3(.25, .16, .095), rut*.75)*(.5 + .5*grit.r + .35*close.g + .35*(stones.b - .5));
-    dirt = mix(dirt, vec3(.44, .36, .27), chip*.6*(1. - rut*.6));
-    dirt = mix(dirt, vec3(.30, .26, .10)*(.5 + grit.r), middle*.55*smoothstep(.42, .6, close.r));
-    float edge = smoothstep(2., 2.5, abs(across) + (close.r - .5)*1.3);
-    vec3 normal = normalize(vec3((grit.r - .5)*.8 + (stones.b - .5)*1.1 + (close.r - .5)*.5 - .2*edge, 1., (grit.b - .5)*.6 + (stones.r - .5)*1.1 + .3*edge));
-    color = vec4(lit(mix(dirt, crop, edge), normal, at, mix(1., .8 + .5*(close.r - .5), edge)), 1.);
-  }`));
+    vec3 crop = far < 330. || kind < .55 ? mix(vec3(.50, .32, .10), vec3(.66, .46, .17), broad.r) : kind < .8 ? vec3(.13, .17, .05) : vec3(.33, .24, .13);
+    crop *= .62 + .75*close.r*mix(1., .7, smoothstep(100., 900., far));
+    float rut = exp(-pow((abs(across) - .85)*3.2, 2.)), middle = exp(-across*across*7.), stone = smoothstep(.60, .78, grit(at, 1.15).a);
+    vec3 dirt = mix(vec3(.40, .27, .165), vec3(.27, .175, .105), rut*.75)*(.62 + .5*g.r + .3*(stones.b - .5));
+    dirt = mix(dirt, mix(vec3(.38, .33, .28), vec3(.55, .48, .40), g.b), stone*.8);
+    dirt = mix(dirt, vec3(.30, .26, .10)*(.5 + g.r), middle*.55*smoothstep(.42, .6, close.r));
+    return mix(dirt, crop, smoothstep(2., 2.5, abs(across) + (close.r - .5)*1.3));
+  }` });
+
+{ // loose stones on the verge and between the ruts
+  const list = [];
+  for (let i = 0; i < 70; i++) {
+    const z = -1.8 - 26*next()**1.6, side = next() < .5 ? -1 : 1, across = next() < .75 ? side*(1.55 + .7*next()) : .5*(next() - .5), size = .018 + .075*next()**3;
+    list.push([road(z) + across, .01, z, size]);
+  }
+  stones(list, { deep: .004, tint: 'vec3 tint(vec3 at, inout vec3 normal, float far) { return mix(vec3(.30, .26, .22), vec3(.55, .49, .42), grit(at, 3.).r); }' });
+}
 
 grass({ tints: [[.30, .23, .06], [.60, .38, .12], [.82, .58, .24]], heading: -.05, skip: (x, z) => Math.abs(x - road(z)) < 2.15 + next()*.7 });
+// Weeds between the ruts and along the edge.
+grass({ count: 9000, from: 1.4, to: 45, tall: [.05, .22], wide: [.002, .0045], ear: 0, heading: .12, fan: 1.2, wind: .5, tints: [[.10, .09, .03], [.25, .24, .08], [.45, .40, .16]],
+        skip: (x, z) => { const a = Math.abs(x - road(z)); return a > .34*next()**.5 && (a < 1.75 + .5*next() || a > 2.5); } });
 
 { // poles and wires along the road
-  const wood = [.16, .11, .075], tops = [new THREE.Vector3(road(21) - 6.4, 8.15, 21)];
+  const wood = [.20, .14, .095], tops = [new THREE.Vector3(road(21) - 6.4, 8.15, 21)];
   for (let i = 0; i < 16; i++) {
-    const z = -26 - i*47, x = road(z) - 6.4, lean = (next() - .5)*.05, where = { at: [x, 0, z], turn: [0, 0, lean], rough: .6 };
+    const z = -26 - i*47, x = road(z) - 6.4, lean = (next() - .5)*.05, where = { at: [x, 0, z], turn: [0, 0, lean], rough: .6, deep: .012,
+      grain: 'float grain(vec3 at) { return DEEP*smoothstep(.25, .75, textureLod(noise, at*vec3(2.9, .16, 2.9), 0.).r*.6 + grit(at*vec3(1., .12, 1.), 9.).b*.4); }' };  // split, weathered wood
     solid(new THREE.CylinderGeometry(.11, .16, 8.6, 10).translate(0, 4.3, 0), wood, where);
     solid(new THREE.BoxGeometry(2.1, .13, .11).translate(0, 7.9, 0), wood, where);
     for (const side of [-.95, -.35, .95]) solid(new THREE.CylinderGeometry(.05, .07, .18, 8).translate(side, 8.05, 0), [.35, .4, .38], where);

@@ -13,9 +13,10 @@ camera.position.set(0, 4.6, 0);
 camera.rotation.set(.062, 0, 0, 'YXZ');
 
 const { next, paint, add, solid, grass, firs, land, water, shoot } = await studio({
-  camera, sun: [-.80, .235, -.50],  // over the left shoulder of the mountains
+  camera, sun: [-.90, .27, -.10],  // low, from the left
+  clouds: { height: 2600, size: 2300, cover: .34, drift: [420, 160], dark: .22, clear: [0, -300, 1500] }, reach: 14000,
   air: `
-const vec3 SUNLIGHT = vec3(1., .72, .45)*7.5;
+const vec3 SUNLIGHT = vec3(1., .72, .45)*9.;
 const vec3 SHADE = vec3(.13, .17, .25);
 const float FAR = 15000.;
 float open(vec3 at) { return 1.; }
@@ -54,7 +55,8 @@ const ground = (x, z) => {
   const peaks = smooth(5200, 12500, far + 1500*roll(x*.0003, 1))*(1150 + 2100*(.5 + .5*crest(x*.00016 + 3.1, z*.00016)));
   return -4 + near*4.9 + .25*near*roll(x*.35, z*.35) + hills + peaks + (d > 300 ? 9*roll(x*.012, z*.012)*Math.max(side, end) : 0);
 };
-land({ height: ground, from: 1.2, to: 24000, fan: 1.7, rows: 900, columns: 1000, tint: `
+land({ height: ground, from: 1.2, to: 24000, fan: 1.7, rows: 900, columns: 1000, deep: .05,
+  grain: 'float grain(vec3 at) { return DEEP*clamp(grit(at, .5).g*.45 + grit(at, 2.1).a*.35 + smoothstep(.55, .75, grit(at, 1.).a)*.4 - .1, 0., 1.); }', tint: `
 vec3 tint(vec3 at, inout vec3 normal, float far) {
   vec4 a = texture(noise, at*.0007), b = texture(noise, at*.004, -1.), c = texture(noise, at*.03, -1.), d = texture(noise, at*.4, -1.);
   float steep = 1. - normal.y;
@@ -67,7 +69,7 @@ vec3 tint(vec3 at, inout vec3 normal, float far) {
   vec3 c0 = mix(low, rock, max(smoothstep(line - 160., line + 160., at.y), smoothstep(.34, .55, steep)*smoothstep(80., 300., at.y)));
   float snow = smoothstep(1500., 2050., at.y + 700.*(b.r - .5) - 900.*(steep - .35));
   c0 = mix(c0, vec3(.80, .82, .86), snow);
-  if (far < 60.) c0 = mix(vec3(.05, .055, .02), vec3(.10, .085, .045), c.r)*(.5 + d.r);
+  if (far < 60.) c0 = mix(mix(vec3(.05, .055, .02), vec3(.12, .10, .055), c.r), vec3(.24, .22, .19), smoothstep(.55, .75, grit(at, 1.).a)*.7)*(.5 + d.r);
   return c0;
 }` });
 
@@ -137,22 +139,23 @@ const balloon = (pattern, [x, y, z], size, { phase = 0, turnBy = 0, flame = 0 })
     void main() {
       vec3 n = normalize(normal_), way = normalize(at - eye), c = dye(place.x, place.y);
       c *= .88 + .24*texture(noise, vec3(place.x*6., place.y*2., .3)).b;
-      vec3 through = c*c*SUNLIGHT*.16*max(dot(-n, sun), 0.);              // sun through the cloth
-      float edge = pow(1. - max(dot(n, -way), 0.), 3.);
-      vec3 light = lit(c, n, at, 1.) + (through + c*burn*vec3(1., .5, .16)*(1.6 - 1.3*place.y) + SHADE*edge*.5)*exp(-length(at - eye)/FAR);
+      vec3 light = lit(c, n, at, 1.);
+      sunHere = max(sunHere, .85*underClouds(at));  // the far side of the bag lets the sun in
+      light += through(c, n, at, .95);
+      light += (c*burn*vec3(1., .5, .16)*(1.6 - 1.3*place.y) + SHADE*pow(1. - max(dot(n, -way), 0.), 3.)*.5)*exp(-length(at - eye)/FAR);
       color = vec4(light, 1.);
     }`, { uniforms: { tall: { value: size }, burn: { value: 0 } } }));
   group.push(cloth);
   const wicker = size*.052, hang = size*.115;
-  group.push(solid(new THREE.BoxGeometry(wicker*1.35, wicker, wicker).translate(0, -hang - wicker/2, 0), [.17, .095, .04], { rough: .7 }));
-  group.push(solid(new THREE.BoxGeometry(wicker*1.45, wicker*.13, wicker*1.1).translate(0, -hang + .01, 0), [.10, .05, .02]));
+  group.push(solid(new THREE.BoxGeometry(wicker*1.35, wicker, wicker).translate(0, -hang - wicker/2, 0), [.17, .095, .04], { rough: .7, moves: true }));
+  group.push(solid(new THREE.BoxGeometry(wicker*1.45, wicker*.13, wicker*1.1).translate(0, -hang + .01, 0), [.10, .05, .02], { moves: true }));
   for (const [i, j] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
     const a = new THREE.Vector3(i*wicker*.62, -hang, j*wicker*.45), b = new THREE.Vector3(i*size*.034, size*.01, j*size*.034);
-    group.push(solid(new THREE.TubeGeometry(new THREE.LineCurve3(a, b), 1, Math.max(size*.0009, .012), 4), [.06, .05, .045]));
+    group.push(solid(new THREE.TubeGeometry(new THREE.LineCurve3(a, b), 1, Math.max(size*.0009, .012), 4), [.06, .05, .045], { moves: true }));
   }
   for (const side of [-.35, 0, .4]) {  // the people on board, from here only heads and shoulders
-    group.push(solid(new THREE.SphereGeometry(wicker*.13, 10, 8).translate(side*wicker, -hang + wicker*.38, 0), [.20, .12, .08]));
-    group.push(solid(new THREE.CapsuleGeometry(wicker*.16, wicker*.22, 4, 8).translate(side*wicker, -hang + wicker*.12, 0), [.05 + .2*next(), .05, .07]));
+    group.push(solid(new THREE.SphereGeometry(wicker*.13, 10, 8).translate(side*wicker, -hang + wicker*.38, 0), [.20, .12, .08], { moves: true }));
+    group.push(solid(new THREE.CapsuleGeometry(wicker*.16, wicker*.22, 4, 8).translate(side*wicker, -hang + wicker*.12, 0), [.05 + .2*next(), .05, .07], { moves: true }));
   }
   const fire = add(new THREE.ConeGeometry(size*.014, size*.085, 12, 1, true).translate(0, -size*.015, 0), paint(
     'out vec2 uv1; void main() { uv1 = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position, 1.); }',

@@ -5,7 +5,8 @@
     "licence": "CC BY 3.0",
     "page": "https://commons.wikimedia.org/wiki/File:%E2%99%A5%E2%99%A5_Relaxing_3_Hour_Video_of_a_Waterfall_on_an_Ocean_Beach_at_Sunset.webm",
     "start": 7,
-    "end": 59
+    "end": 59,
+    "look": "hqdn3d=1.5:1.5:9:9"
   },
   "reef": {
     "title": "Akwarium morskie - zoo w Warszawie",
@@ -23,5 +24,102 @@
   },
   "balloons": {
     "rendered": "scenes3d/balloons.html"
+  },
+  "woodland": {
+    "title": "Bridalveil Falls from Valley View Yosemite CA 2023-07-13 18-05-30 1",
+    "author": "G. Edward Johnson",
+    "licence": "CC BY 4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Bridalveil_Falls_from_Valley_View_Yosemite_CA_2023-07-13_18-05-30_1.webm",
+    "start": 1,
+    "end": 15
+  },
+  "autumn": {
+    "title": "Dark Hollow upper falls Shenandoah NP VA 2024-10-11 08-33-31 1",
+    "author": "G. Edward Johnson",
+    "licence": "CC BY 4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Dark_Hollow_upper_falls_Shenandoah_NP_VA_2024-10-11_08-33-31_1.webm",
+    "start": 1,
+    "end": 15,
+    "look": "eq=gamma=1.28:saturation=1.08"
+  },
+  "meadow": {
+    "title": "Alaskan Wildflowers & Ice",
+    "author": "Open Earth",
+    "licence": "CC BY 3.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Alaskan_Wildflowers_%26_Ice.webm",
+    "start": 0,
+    "end": 11.3,
+    "steady": true
+  },
+  "pond": {
+    "title": "Minute Out In It: Summer Solstice Sunset",
+    "author": "NPS / Jacob W. Frank",
+    "licence": "none named; made by the US National Park Service",
+    "page": "https://www.nps.gov/media/video/view.htm?id=1150F6FD-E96F-4CE8-A05E-5071F24B4AA0",
+    "start": 12,
+    "end": 40
+  },
+  "winter": {
+    "title": "Light Snowfall in the Cabin District",
+    "author": "NPS / L. Ray",
+    "licence": "none named; made by the US National Park Service",
+    "page": "https://www.nps.gov/media/video/view.htm?id=D8FF1107-25C1-46B8-A712-4EE48E536F45",
+    "start": 2,
+    "end": 20,
+    "weather": "own"
+  },
+  "waterfall": {
+    "title": "Athirappilly Waterfalls video 2025",
+    "author": "Vis M",
+    "licence": "CC BY-SA 4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Athirappilly_Waterfalls_video_2025.webm",
+    "start": 2,
+    "end": 12.5,
+    "steady": true
+  },
+  "harbour": {
+    "title": "A lot of sailboats of a port",
+    "author": "Mixkit",
+    "licence": "Mixkit Stock Video Free License",
+    "page": "https://mixkit.co/free-stock-video/a-lot-of-sailboats-of-a-port-4378/",
+    "start": 3.6,
+    "end": 14.6
+  },
+  "jungle": {
+    "title": "Lush green mountains beneath misty skies",
+    "author": "Mixkit",
+    "licence": "Mixkit Stock Video Free License",
+    "page": "https://mixkit.co/free-stock-video/lush-green-mountains-beneath-misty-skies-100409/",
+    "start": 0.5,
+    "end": 29,
+    "fade": 3
+  },
+  "desert": {
+    "title": "Dunes in the Sahara desert",
+    "author": "Mixkit",
+    "licence": "Mixkit Stock Video Free License",
+    "page": "https://mixkit.co/free-stock-video/dunes-in-the-sahara-desert-4149/",
+    "start": 0,
+    "end": 11.3
+  },
+  "mesa": {
+    "title": "Time-lapse of Clouds over the Canyon - November 20, 2025",
+    "author": "Grand Canyon National Park",
+    "licence": "none named; made by the US National Park Service",
+    "page": "https://www.nps.gov/media/video/view.htm?id=3CE1B6AA-8163-47F6-BD79-01672AB3E64C",
+    "start": 0,
+    "end": 36,
+    "fade": 3
+  },
+  "giraffes": {
+    "title": "Nairobi National Park (August 2025) Giraffe eating",
+    "author": "Addshore",
+    "licence": "CC BY-SA 4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:Nairobi_National_Park_(August_2025)_Giraffe_eating.webm",
+    "start": 24,
+    "end": 44,
+    "crop": "3532:1988:150:0",
+    "look": "eq=contrast=1.12:saturation=1.15:gamma=.95",
+    "steady": true
   }
 }

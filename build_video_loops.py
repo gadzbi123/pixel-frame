@@ -87,8 +87,8 @@ def best_loop(small: np.ndarray, most: int, fade: int) -> tuple[int, int, float]
 
     Longer loops get a small head start: they repeat less."""
     best = None
-    least = min(most, max(2*fade, int(.65*most)))
-    for length in range(least, min(most, len(small) - fade) + 1, 2):
+    most = min(most, len(small) - fade)
+    for length in range(max(2*fade, int(.8*most)), most + 1, 2):
         for first in range(0, len(small) - fade - length + 1, 3):
             middle = first + fade//2
             gap = np.abs(small[middle] - small[middle + length]).mean()
@@ -160,7 +160,7 @@ def encoder(path: Path, rate: Fraction) -> subprocess.Popen:
     return subprocess.Popen(
         ["nice", "-n", "10", "ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p",
          "-s", f"{WIDTH}x{HEIGHT}", "-r", str(rate), "-i", "pipe:0",
-         "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", "4", "-g", "60",
+         "-c:v", "libx264", "-preset", "veryfast", "-crf", "16", "-threads", "4", "-g", "300",
          "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
          "-movflags", "+faststart", str(path)], stdin=subprocess.PIPE)
 
