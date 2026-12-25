@@ -630,6 +630,17 @@ class WholeFrameTests(unittest.TestCase):
         self.assertEqual((self.status.scene, self.status.changing), ("kite", False))
         self.assertGreater(self.frame.programme.at(self.now)[2], 700)
 
+    def test_words_told_from_outside_are_shown_and_taken_away(self):
+        self.frame.control.tell("yes?", 6)
+        self.assertEqual(len(self.play(2)), 1)
+        self.assertEqual(self.frame.caption.text, "yes?")
+        self.frame.control.tell("", 0)
+        np.testing.assert_array_equal(self.play(1)[-1], self.frame.loop.frames[0])
+        self.frame.caption.say("› a", 5, self.now)
+        self.frame.control.tell("yes?", 6)
+        self.play(1)
+        self.assertEqual(self.frame.caption.text, "› a")  # what is being typed stays
+
     def test_words_leave_the_decoded_picture_alone(self):
         decoded = self.frame.loop.frames.copy()
         self.frame.caption.say("hello", 1, self.now)

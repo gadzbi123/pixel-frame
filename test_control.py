@@ -259,6 +259,14 @@ class PageTests(WithControl):
         self.ask("POST", "/do", {"kind": "next"}, Content_Type="application/json")
         self.assertEqual(self.control.waiting(), [Ask("show", "harbour"), Ask("time", "night"), Ask("next")])
 
+    def test_words_to_show_on_the_picture(self):
+        for body in ({"text": "I'm  listening\n…", "seconds": 6}, {"text": "", "seconds": 0}):
+            self.assertEqual(self.ask("POST", "/tell", body, Content_Type="application/json")[0], 200)
+        self.assertEqual([self.control.words.get(), self.control.words.get()], [("I'm listening …", 6), ("", 0)])
+        for body in ({"text": "x"}, {"text": "x", "seconds": 1e9}, {"text": "x", "seconds": float("nan")}):
+            self.assertEqual(self.ask("POST", "/tell", body, Content_Type="application/json")[0], 400, body)
+        self.assertTrue(self.control.words.empty())
+
     def test_other_websites_cannot_use_it(self):
         ask = {"kind": "next"}
         for headers in ({"Content_Type": "text/plain"}, {"Content_Type": "application/json", "Origin": "https://evil.example"},

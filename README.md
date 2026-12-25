@@ -93,6 +93,32 @@ uses the browser's own speech recognition, which in most browsers sends the
 sound to the browser's maker. The microphone on the phone's keyboard works too.
 To take the page away again: `sudo tailscale serve --https=8443 off`.
 
+### By voice, across the room
+
+With a USB microphone or a webcam in the Pi, say "Hello Jarvis, show giraffes".
+The frame answers in words on the picture. You can also pause after "Hello
+Jarvis" and speak once it says that it is listening. It knows the scenes, day and
+night, the weather, "next", "stay", "back to normal" and "paint ...", in English.
+
+```bash
+# --remote 8377 must be in /etc/default/pixel-frame, as for the phone page
+sudo ./install-ears.sh                                # once; gets about 110 MB of models
+sudo systemctl stop pixel-frame-ears                  # then, to try the distances:
+.venv-ears/bin/python ears.py --test 1 2 3 5          # five calls from each, in metres
+sudo systemctl start pixel-frame-ears
+journalctl -fu pixel-frame-ears                       # what it was called for
+```
+
+All listening is done on the Pi. The service may write no file and reach no
+network, so what it hears is neither kept nor sent. Only a request to paint
+leaves the Pi, as words, because Codex paints it. If a request is not clear, the
+frame says so and does nothing. Without a microphone the service waits for one.
+
+The net that knows the call, `call.npz`, is not in this repository: it learned
+from [sounds](https://huggingface.co/datasets/davidscripka/openwakeword_features)
+that may not be used commercially. It lives with the other models in
+`~/.cache/pixel-frame/ears/models/`.
+
 ## What you see
 
 **Filmed, rendered or painted.** A video in `pictures/videos/` is shown instead
@@ -318,9 +344,10 @@ and is fast enough for the paintings but not for video. The player needs an
 RGB565 (16-bit) Linux framebuffer and reads its resolution, offsets and stride.
 
 `control.py` turns requests into actions and serves `remote.html`, the phone page.
+`ears.py` listens for spoken ones.
 
 ```bash
-python3 -m unittest -v test_rendering test_video test_control test_sky  # player
+python3 -m unittest -v test_rendering test_video test_control test_sky test_ears  # player
 .venv-animation/bin/python -m unittest test_animation_encoder test_video_loops  # build
 ```
 

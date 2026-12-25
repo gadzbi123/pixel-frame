@@ -1526,6 +1526,10 @@ class Frame:
         if self.control.trouble != self.trouble:
             self.trouble = self.control.trouble
             self.caption.say(self.trouble, 12, tick)
+        while not self.control.words.empty():
+            text, seconds = self.control.words.get()
+            if not self.caption.text.startswith(Caption.TYPING):  # not over a line being typed
+                self.caption.say(text, seconds, tick)
         due, after = self._choose(now, tick)
         loop, old = self.loop, self.old
 

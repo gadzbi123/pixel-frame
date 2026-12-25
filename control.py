@@ -312,6 +312,7 @@ class Control:
                  keeps_weather: Callable[[str], bool] = lambda scene: False):
         self.scenes, self.folder, self.keeps_weather = scenes, folder, keeps_weather
         self.asks: queue.SimpleQueue[Ask] = queue.SimpleQueue()
+        self.words: queue.SimpleQueue[tuple[str, float]] = queue.SimpleQueue()  # to show, and for how many seconds
         self.status = Status()
         self.screen = None    # the RGB565 picture last drawn; never changed after it is put here
         self.paused = False   # another console is shown
@@ -370,6 +371,13 @@ class Control:
                 return f"{ask.value.capitalize()} from the next scene on: {scene.replace('-', ' ')} has its own weather."
             return f"{ask.value.capitalize()} coming on."
         return SAID[ask.kind]
+
+    def tell(self, text: str, seconds: float) -> str:
+        """Show a line of words on the picture for a while; no words take the last line away."""
+        if not 0 <= seconds <= 60:
+            raise ValueError("seconds")
+        self.words.put((" ".join(text.split())[:LONGEST], seconds))
+        return ""
 
     def waiting(self) -> list[Ask]:
         """The asks since the last call, for the drawing loop."""
@@ -499,6 +507,8 @@ def handler(control: Control, first: Callable[[Path], Image.Image], snapshot: Ca
                     reply = control.say(str(request["text"]))
                 elif self.path == "/do":
                     reply = control.do(Ask(str(request["kind"]), str(request.get("value", ""))))
+                elif self.path == "/tell":
+                    reply = control.tell(str(request["text"]), float(request["seconds"]))
                 else:
                     return self.refuse(404, "not found")
             except (ValueError, KeyError, TypeError, AttributeError):

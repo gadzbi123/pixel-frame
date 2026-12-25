@@ -1,0 +1,22 @@
+[Unit]
+Description=Pixel Frame's ears: requests after "Hello Jarvis"
+After=pixel-frame.service sound.target
+
+[Service]
+User=@USER@
+SupplementaryGroups=audio
+WorkingDirectory=@PROJECT_DIR@
+ExecStart=@PROJECT_DIR@/.venv-ears/bin/python @PROJECT_DIR@/ears.py
+Restart=on-failure
+RestartSec=5
+MemoryMax=1G
+# What it hears cannot be kept or sent: it may write no file, and reach nothing but this computer.
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+NoNewPrivileges=yes
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target
