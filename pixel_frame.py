@@ -210,6 +210,11 @@ def keeps_its_light(name: str, path: Path) -> bool:
     return bool(clip_notes(path).get("night")) if video.is_video(path) else name in PAINTED_AT_NIGHT
 
 
+def shows_sky(path: Path) -> bool:
+    """Whether what is blue in a picture may be sky; in a film taken under water it is not."""
+    return clip_notes(path).get("sky") is not False
+
+
 def playlist(names, month: int) -> list[str]:
     return [name for name in names if month in SEASONS.get(name, range(1, 13))] or list(names)
 
@@ -1066,7 +1071,7 @@ def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_F
     filmed = video.is_video(path)
     count, frames = read_frames(path, size, 1 if filmed else limit)
     first, duration = next(frames)
-    sky = clear_sky(first)
+    sky = clear_sky(first) if shows_sky(path) else np.zeros(first.shape[:2], bool)
     stars = find_stars(first, sky)
     if filmed:
         clip = video.probe(path, min(limit, video.MOST_FRAMES))
@@ -1641,7 +1646,7 @@ def relit_frames(name: str, path: Path, light: tuple[float, bool], limit: int = 
     elapsed = 0
     for index, (pixels, duration) in enumerate(frames):
         if index == 0:
-            stars = find_stars(pixels)
+            stars = find_stars(pixels) if shows_sky(path) else None
             sky = None if stars is None else pixels.reshape(-1, 3)[stars.index].astype(np.int16)
         moonlit = not keeps_its_light(name, path)
         lit = relight(pixels, light, moonlit=moonlit)

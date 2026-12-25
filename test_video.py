@@ -204,6 +204,15 @@ class VideoTests(unittest.TestCase):
         self.assertFalse(loop.weather)
         np.testing.assert_array_equal(loop.lit(0, night), loop.frames[0])
 
+    def test_stars_come_out_over_a_film_unless_it_has_no_sky(self):
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0x468cdc:s=320x180:r=24:d=0.2",
+                        "-qp", "0", str(self.folder/"reef.mp4")], check=True)
+        self.assertIsNotNone(pf.decode_loop("reef", self.folder/"reef.mp4", (320, 180)).stars)
+        (self.folder/"clips.json").write_text(json.dumps({"reef": {"sky": False}}))
+        loop = pf.decode_loop("reef", self.folder/"reef.mp4", (320, 180))
+        self.assertIsNone(loop.stars)
+        self.assertIsNone(loop.sky)  # so no moon either
+
 
 class PaceTests(unittest.TestCase):
     def test_the_next_frame_is_due_when_the_present_one_ends(self):

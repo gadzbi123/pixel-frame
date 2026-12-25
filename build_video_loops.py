@@ -28,6 +28,7 @@ What clips.json can say about a clip, apart from where it came from:
                 boats on their moorings do; "ease" slows down to it, for light that comes and goes
   night         true if it is a night scene, which the player must not darken
   weather       "own" if the player must not add rain or snow
+  sky           false if blue in it is never sky (under water, or sea seen from above), so the player adds no stars and no moon
 """
 
 from __future__ import annotations

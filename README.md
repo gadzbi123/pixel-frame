@@ -183,7 +183,9 @@ From another computer:
 scp lighthouse.png pi@raspberrypi.local:pixel-frame/pictures/
 ```
 
-Stars come out by themselves over clear blue sky. To make windows or lamps
+Stars come out by themselves over clear blue sky. A film without any, taken
+under water for example, says `"sky": false` in `pictures/videos/clips.json`.
+To make windows or lamps
 glow at night, add a mask with the same name and a `-glow.png` suffix, white
 where the light is: `pictures/harbour.png` and `pictures/harbour-glow.png`. Trace
 each light closely: the mask is on or off per pixel, and at night a lit wall

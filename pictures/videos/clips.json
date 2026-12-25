@@ -6,7 +6,8 @@
     "page": "https://commons.wikimedia.org/wiki/File:%E2%99%A5%E2%99%A5_Relaxing_3_Hour_Video_of_a_Waterfall_on_an_Ocean_Beach_at_Sunset.webm",
     "start": 7,
     "end": 59,
-    "look": "hqdn3d=1.5:1.5:9:9"
+    "look": "hqdn3d=1.5:1.5:9:9",
+    "sky": false
   },
   "reef": {
     "title": "First records of the species Hemitaurichthys polylepis at the Chesterfield-Bellona reef complex in the Coral Sea Marine Park",
@@ -19,7 +20,8 @@
     "cut": true,
     "fade": 4,
     "stretch": 1.4,
-    "weather": "own"
+    "weather": "own",
+    "sky": false
   },
   "tornado": {
     "rendered": "scenes3d/tornado.html",
