@@ -145,7 +145,7 @@ vec3 homely(vec3 at, vec3 normal) {
 
 const { world, next, shared, paint, add, solid, land, firs, shoot } = await studio({
   camera, sun: [.80, .37, -.36],  // the moon: low on the right, a little behind the scene, so that shadows come towards us
-  clouds: { height: 3400, size: 1250, cover: .46, drift: [480, 160], dark: .10, clear: [0, -20, 480] },
+  clouds: { height: 3400, size: 950, cover: .50, drift: [640, 210], dark: .05, clear: [0, -20, 480] },
   reach: 14000, disc: .014, grid: [50, 460, 2600], lamps, air: AIR });
 const PLAIN = 'out vec3 at, normal_; void main() { vec4 p = modelMatrix*vec4(position, 1.); at = p.xyz; normal_ = mat3(modelMatrix)*normal; gl_Position = projectionMatrix*viewMatrix*p; }';
 
@@ -547,16 +547,16 @@ const smoky = placed([1.35, 7.35, -1.7]);  // where the smoke leaves the chimney
     in vec3 at, normal_; out vec4 color;
     ${HOME}
     vec3 course(vec3 at) {  // rough courses of field stone: which one, and how far from its joints
-      vec3 q = home(at); vec2 p = vec2(q.x + q.z, q.y) + (textureLod(noise, q*.55, 0.).rb - .5)*.42;
-      float row = floor(p.y/.24), side = p.x/(.30 + .22*dice(vec2(row, 7.))) + dice(vec2(row, 3.));
+      vec3 q = home(at); vec2 p = vec2(q.x + q.z, q.y) + (textureLod(noise, q*.55, 0.).rb - .5)*.20;
+      float row = floor(p.y/.24), side = p.x/(.34 + .20*dice(vec2(row, 7.))) + dice(vec2(row, 3.));
       vec2 f = abs(fract(vec2(side, p.y/.24)) - .5)*2.;
       return vec3(floor(side), row, 1. - max(f.x, f.y));
     }
-    ${relieved('float grain(vec3 at) { vec3 s = course(at); return DEEP*clamp(smoothstep(.0, .34, s.z)*(.55 + .35*dice(s.xy)) + .5*(grit(at, 2.3).b - .5), 0., 1.); }', .06)}
+    ${relieved('float grain(vec3 at) { vec3 s = course(at); return DEEP*clamp(smoothstep(.0, .34, s.z)*(.55 + .35*dice(s.xy)) + .4*(grit(at, 2.3).b - .5), 0., 1.); }', .035)}
     void main() {
       vec3 p = at, n = normalize(normal_); blur_ = length(at - eye)*.0008; n = grained(p, n, false);
-      vec3 s = course(p), c = mix(vec3(.44, .38, .32), vec3(.30, .31, .34), dice(s.xy + 9.))*(.45 + .95*dice(s.xy));
-      color = vec4(lit(mix(vec3(.05), c, smoothstep(.0, .2, s.z))*(.6 + .8*grit(p, 1.7).r), n, p, 1.), 1.);
+      vec3 s = course(p), c = mix(vec3(.40, .35, .30), vec3(.30, .30, .32), dice(s.xy + 9.))*(.75 + .45*dice(s.xy));
+      color = vec4(lit(mix(vec3(.19, .18, .17), c, smoothstep(.04, .26, s.z))*(.6 + .8*grit(p, 1.7).r), n, p, 1.), 1.);
     }`);
   settle(add(mergeGeometries([box(.95, 3.6, -2.15, 1.75, 7.1, -1.25), box(.87, 6.9, -2.23, 1.83, 7.12, -1.17)]), stone, STANDS));
   settle(add(mergeGeometries([cushion(1.0, .34, .20, { at: [1.35, 7.1, -2.10], cells: [16, 10] }), cushion(1.0, .30, .17, { at: [1.35, 7.1, -1.29], cells: [16, 10] })]), snow));

@@ -235,7 +235,7 @@ float lump(float u, float w) {  // slow heaps on the wave, carried up its face
 }
 // The edge of the lip is torn: fingers reach out where a heap arrives.
 float finger(float u, float w) {
-  return (textureLod(noise, vec3(u/26., (w - time)*3., .45), 0.).r - .42)*7. + (textureLod(noise, vec3(u/8., (w - time)*7., .15), 0.).b - .45)*3.2;
+  return (textureLod(noise, vec3(u/26., (w - time)*3., .45), 0.).r - .42)*7. + (textureLod(noise, vec3(u/8., (w - time)*7., .15), 3.).b - .45)*3.2;
 }
 const vec3 THROW = vec3(.62, -.60, .29);`;
 // Foam lies on the water like cloth: lay is a place on it, which the water carries along. bed: how much of it is about.
@@ -277,7 +277,7 @@ add(ocean, paint(`${CREST}${FOAM}${waves({ height: 1.9, from: 3, to: 20, count: 
     stream = flow; place = vec4(along, move.y);
     gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
   }`, `${CREST}${FOAM}${waves({ height: .075, from: 17, to: 52, count: 15, wind: Math.PI/2, spread: 2.6, seed: 9 })}
-  in vec3 at, up, side; in vec4 stream, place; out vec4 color;
+  in vec3 at, up, side; out vec4 color;
   float pixel;  // its size on the water in metres
   float bump(float u, float w) {
     return dot(textureLod(noise, vec3(u/19., (w - time)*6., .1), log2(max(pixel*10., 1.))).rb - .5, vec2(.85, .25))
@@ -335,7 +335,7 @@ add(ocean, paint(`${CREST}${FOAM}${waves({ height: 1.9, from: 3, to: 20, count: 
     vec3 through_ = vec3(0.);
     if (stream.w < 110.) {
       float wavy = .35 + .8*textureLod(noise, vec3(u/26., (w - time)*2., .9), 0.).r + .55*textureLod(noise, vec3(u/7., (w - time)*3., .4), 0.).r;
-      through_ = SUNLIGHT*vec3(.056, .122, .112)*exp(-stream.w*wavy*vec3(.20, .055, .060))*(.35 + .65*toward*toward);
+      through_ = SUNLIGHT*vec3(.056, .122, .112)*exp(-(stream.w + 5.*exp(-stream.w/4.))*wavy*vec3(.20, .055, .060))*(.35 + .65*toward*toward);
     }
     vec3 inside = vec3(.010, .042, .052)*SHADE*5.5*mix(sees, 1., .4) + through_
       + (1. - high)*SUNLIGHT*sunny*(vec3(.0011, .0046, .0048) + vec3(.012, .046, .038)*toward*toward*smoothstep(-.1, 1.5, place.w + 2.5*max(dot(level_, -way) - .12, 0.)));
@@ -345,7 +345,8 @@ add(ocean, paint(`${CREST}${FOAM}${waves({ height: 1.9, from: 3, to: 20, count: 
 
     lay = vec2(u, w - time); layX = dFdx(lay)*1.4; layY = dFdy(lay)*1.4;
     vec3 wide = texture(net, lay*vec2(1./30., 2.)).rgb, tiny = texture(net, lay*vec2(1./4.7, 11.) + .6).rgb;
-    base = min(bed(lay, more(at, place.y, place.w, high)) + wide.r*.50 + tiny.g*.10 + tiny.b*.10, mix(-.05, .3, high) - .18*(1. - high)*(1. - tiny.g));  // holes stay open even where it is thick
+    base = min(bed(lay, more(at, place.y, place.w, high)) + wide.r*.50 + tiny.g*.10 + tiny.b*.10, mix(-.05, .3, high) - .18*(1. - high)*(1. - tiny.g))  // holes stay open even where it is thick
+      - high*smoothstep(0., .1, dot(way, level_));  // none on the inside of the lip
     if (base > -.34) {
       // The view walks into the foam, and then towards the sun over it.
       float deep = mix(.14, .30, high), grain = max(.04, pixel*1.4), t = 0.; vec2 off = vec2(0.);
@@ -369,7 +370,14 @@ add(ocean, paint(`${CREST}${FOAM}${waves({ height: 1.9, from: 3, to: 20, count: 
       c = mix(c*(1. - .35*f*(1. - f)), white, f*(.55 + .45*f));
     }
     color = vec4(haze(c, way, dist), 1.);
-  }`, { uniforms: { net: { value: lace() } } }), { casts: false });  // too many points for the shadow maps
+  }`, { uniforms: { net: { value: lace() } }, cut: `
+  in vec4 stream, place;
+  bool cut() {  // where the lip is thrown out, its edge comes apart into strands and drops
+    float off = abs(place.y), hang = smoothstep(34., 62., place.x)*smoothstep(160., 146., place.x), w = off*.17 + 24.*time;  // the same on both sides of it
+    if (off > 3.6 || hang <= 0.) return false;
+    float n = textureLod(noise, vec3(place.x/5., w, .35), 0.).g*.7 + textureLod(noise, vec3(place.x/2.6, w*3., .8), 0.).a*.45;
+    return n < hang*mix(.72, .16, smoothstep(0., 3.6, off));
+  }` }), { casts: false });  // too many points for the shadow maps
 
 { // the lighthouse on its rock
   const rough = relief(5, { octaves: 6, ridges: .8 }), size = 120, wide = 64, stone = new THREE.PlaneGeometry(wide, wide, size, size).rotateX(-Math.PI/2), spot = stone.attributes.position;
@@ -474,7 +482,7 @@ const lip = (low, high, end = 280) => () => {
 spray({ count: 26000, mist: true, from: lip(4, 40), wind: [-13, 1, -7], life: [2, 4], jump: [14, .9], size: [.8, 7], veil: .38 });
 spray({ count: 130000, mist: false, from: lip(0, 40), wind: [-11, 0, -6], life: [3, 6], jump: [14, 1.8], size: [.05, .16] });
 // Water that falls from the lip.
-spray({ count: 22000, mist: true, from: lip(-3, 4, 162), wind: [5, 0, 2], life: [4, 6], jump: [1, 4], size: [.4, 2.4], veil: .08, bright: .5 });
+spray({ count: 22000, mist: true, from: lip(-3, 4, 162), wind: [5, 0, 2], life: [4, 6], jump: [1, 4], size: [.5, 3.2], veil: .15, bright: .6 });
 spray({ count: 70000, mist: false, from: lip(-3, 4, 162), wind: [6, 0, 3], life: [4, 7], jump: [2, 4.6], size: [.04, .20], bright: .6 });
 const surf = ends => () => {  // where the sea hits the rock. ends: only at the two that stick out to the sides
   let a;

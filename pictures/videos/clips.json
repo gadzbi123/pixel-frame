@@ -34,6 +34,9 @@
     "rendered": "scenes3d/tsunami.html",
     "weather": "own"
   },
+  "volcano": {
+    "rendered": "scenes3d/volcano.html"
+  },
   "sakura": {
     "rendered": "scenes3d/sakura.html",
     "weather": "own"

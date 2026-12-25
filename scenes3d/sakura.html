@@ -5,7 +5,7 @@
 <script type="importmap">{"imports": {"three": "/three/build/three.module.js"}}</script>
 <script type="module">
 // Early morning in a Japanese garden: old cherry trees in blossom over a pond, a red bridge, a cascade, and Fuji far behind.
-import { THREE, width, height } from './stage.js';
+import { THREE, width, height, random } from './stage.js';
 import { mergeGeometries } from '/three/examples/jsm/utils/BufferGeometryUtils.js';
 import { studio, waves, relief, relieved } from './kit.js';
 import { cloudy } from './light.js';
@@ -132,14 +132,14 @@ const pond = water({ waves: RIPPLES, from: 3.5, to: 38, fan: 1.4, rows: 240, col
       vec3 way = at - eye, normal; float far = length(way); way /= far;
       swell(rest, far*.0011/max(.06, -way.y)*.35, normal);
       float breath = smoothstep(.40, .66, texture(noise, vec3(rest*vec2(.045, .10) + .1, .2 + .05*sin(TURN*time))).r);  // breaths of wind roughen it
-      normal.xz *= mix(.22, 1.5, breath) + .8*smoothstep(-27., -33., rest.y);
+      normal.xz *= mix(.16, 1.05, breath) + .8*smoothstep(-27., -33., rest.y);
       if (far < 26.) for (int i = 0; i < 8; i++) {
         vec4 one = RINGS[i]; vec2 d = rest - one.xy; float r = length(d) + 1e-4, age = fract(time + one.z), front = age*3.4;
-        normal.xz += d/r*sin((r - front)*39.)*exp(-pow((r - front)/.20, 2.) - front*1.15)*.16*one.w*smoothstep(0., .02, age)*smoothstep(26., 8., far);
+        normal.xz += d/r*sin((r - front)*39.)*exp(-pow((r - front)/.20, 2.) - front*1.15)*.10*one.w*smoothstep(0., .02, age)*smoothstep(26., 8., far);
       }
       normal = normalize(normal);
       float facing = max(dot(-way, normal), .02), shine = .02 + .98*pow(1. - facing, 5.);
-      vec2 spot = gl_FragCoord.xy/vec2(textureSize(mirror, 0)*2) + normal.xz*vec2(.55, .9)*min(1., 30./(far + 20.));
+      vec2 spot = gl_FragCoord.xy/vec2(textureSize(mirror, 0)*2) + normal.xz*vec2(max(-way.y, .06), 1.)*.9*min(1., 30./(far + 20.));  // the flatter we look, the more it is drawn out up and down only
       vec3 seen = textureLod(mirror, clamp(spot, .002, .998), .2).rgb;
       float sunny = mapped(at, vec3(0., 1., 0.))*underClouds(at);
       // The bed: pebbles and silt, seen through more and more green water.
@@ -305,15 +305,15 @@ const bark = (to, moved, parts) => {
   geometry.computeVertexNormals();
   const grain = `float grain(vec3 at) {  // plates split along the trunk, and the bands of pores that cherry bark has
     if (mirrored) return DEEP*.5;
-    vec4 plate = grit(at*vec3(1., .42, 1.), 2.1); float band = smoothstep(.50, .72, grit(at*vec3(.5, 4.5, .5), 1.7).r);
-    return DEEP*clamp(plate.g*.85 + plate.a*.95 - band*.20 - .32, 0., 1.);
+    vec4 plate = grit(at*vec3(1., .34, 1.), 1.5); float band = smoothstep(.52, .74, grit(at*vec3(.6, 2.7, .6), 1.7).r);
+    return DEEP*clamp(plate.g*.85 + plate.a*.95 + (grit(at*vec3(1., .5, 1.), 5.).b - .5)*.5 - band*.16 - .32, 0., 1.);
   }`;
   add(geometry, paint(`${SWAY}
     out vec3 at, up;
     ${moved ? `const float DEEP = .042;\n${grain}` : ''}
     void main() {
       at = position; up = normal;
-      ${moved ? 'blur_ = length(at - eye)*.0008; at += normal*(grain(at) - DEEP*.6);' : ''}
+      ${moved ? 'blur_ = .03; at += normal*(grain(at) - DEEP*.6);  // no finer than the mesh' : ''}
       at += sway(position, flex);
       gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
     }`, `in vec3 at, up; out vec4 color;
@@ -467,6 +467,12 @@ const flowering = paint(`${SWAY}${PETAL_LIGHT.corner}
     const d = 95*Math.pow(2600/95, next()), a = (next() - .5)*1.5, x = Math.sin(a)*d, z = -Math.cos(a)*d;
     if (patch(x*.012, z*.012) < -.15 || d < 600 && Math.abs(a - .04) < .27 - d*.0002) continue;
     (d < 330 ? close : list).push([x, ground(x, z) - .5, z, between(8, 17)]);
+  }
+  const luck = random(8);
+  for (let i = 0; i < 900; i++) {  // small ones on the ridges that lie before the mountain
+    const d = 105*Math.pow(700/105, luck()), a = .04 + (luck() - .5)*.64, x = Math.sin(a)*d, z = -Math.cos(a)*d;
+    if (patch(x*.02, z*.02 + 5) < -.12 || Math.abs(x - STREAM(z)) < 7 && d < 150) continue;
+    (d < 180 ? close : list).push([x, ground(x, z) - .4, z, Math.min(9, 2.2 + .018*d)*(.6 + .5*luck())]);
   }
   for (const mesh of [firs(close, { boughs: 64 }), firs(list, { boughs: 16 })]) { drawn(mesh, FOR_VIEW); mesh.userData.casts = false; }  // too far away for more
 }
@@ -727,8 +733,8 @@ vec3 behind(vec3 way, float dither) {
   float side = .085 + 1.16*(-log(clamp(up, .02, 1.))) + edge*.03;
   if (up > .02 && up < .972 + .06*edge && abs(across) < side) {
     float a = asin(clamp(across/side, -1., 1.)), low = 1. - up;
-    vec4 f = textureLod(noise, vec3(a*.9, up*.10, .4), 0.), g = textureLod(noise, vec3(a*2.9 + .2*f.r, up*.22, .1), 0.), k = textureLod(noise, vec3(a*6.1 + .5*g.r, up*.9, .7), 0.);
-    float ribs = ((f.b - .5)*.8 + (g.b - .5)*.9 + (k.b - .5)*.5)*smoothstep(-.05, .35, low);
+    vec4 f = textureLod(noise, vec3(a*.9, up*.25, .4), 0.), g = textureLod(noise, vec3(a*2.3 + .3*f.r, up*.55, .1), 0.), k = textureLod(noise, vec3(a*4.6 + .6*g.r, up*2.1, .7), 0.);
+    float ribs = ((f.b - .5)*1.1 + (g.b - .5)*.8 + (k.b - .5)*.6)*smoothstep(-.05, .35, low);
     vec3 n = normalize(vec3(sin(a + ribs*2.2), .75, cos(a + ribs*2.2)*.8));
     float snow = smoothstep(-.04, .05, up - .52 + ribs*.55);
     float lit_ = max(dot(n, normalize(vec3(-.85, .35, .05))), 0.);

@@ -78,7 +78,7 @@ const lava = (at, power, size) => ({ at, size, color: MOLTEN.map(v => v*power*DI
 const halfway = streams[0].line[80], lower = streams[0].line[190];
 const { world, shared, next, standing, paint, add, solid, stones, land, water, shoot } = await studio({
   camera, scale: 3, sun: [.73, .33, -.60],  // the last of the day: low, just outside the picture on the right
-  clouds: { height: 1500, size: 700, cover: .46, drift: [260, 90], dark: .22, clear: [0, -20, 130] }, reach: 3000, disc: .012,
+  clouds: { height: 1500, size: 520, cover: .52, drift: [260, 90], dark: .04, clear: [0, -20, 130] }, reach: 3000, disc: .005,
   grid: [36, 260, 3400],
   lamps: [
     lava([-8, 14.5, -57], 5.3e3, 30),  // the fountain, as it lights this side of the bay
@@ -90,7 +90,7 @@ const { world, shared, next, standing, paint, add, solid, stones, land, water, s
          { way: [-.6, .45, .8], color: [.11, .13, .20].map(v => v*DIM) }],     // the clear sky behind us
   air: `
 const float DIM = ${DIM};
-const vec3 SUNLIGHT = vec3(1., .50, .28)*9.*DIM;
+const vec3 SUNLIGHT = vec3(1., .50, .28)*13.*DIM;
 const vec3 SHADE = vec3(.085, .118, .195)*DIM;
 const float FAR = 7500.;
 float open(vec3 at) { return 1.; }
@@ -152,7 +152,7 @@ vec3 behind(vec3 way, float dither) {
       float lit = .9*exp(-depth*3.4) + .1*exp(-depth*.5);
       vec3 to = vec3(.05, .9, 0.) - p; float d = length(to); to /= d;
       float hidden = ash(p + to*.25, false)*.3 + ash(p + to*.7, false)*min(d*.6, 1.);
-      vec3 glow = SUNLIGHT*lit*.15 + SHADE*(.45 + .10*p.y)*(1. - .55*ash(p + vec3(0., .5, 0.), false));
+      vec3 glow = SUNLIGHT*lit*.105 + SHADE*(.45 + .10*p.y)*(1. - .55*ash(p + vec3(0., .5, 0.), false));
       glow += mix(vec3(1., .10, .02), vec3(1., .28, .05), exp(-hidden))*exp(-hidden*1.5)*20./(d*d*1.2 + .35)*DIM;
       for (int k = 0; k < 2; k++) {
         vec3 q = BOLT[k] - p; float f = flash(k);
@@ -217,7 +217,7 @@ vec3 behind(vec3 way, float dither) {
       if (mirrored) light = haze(tint*SHADE*2., normalize(p - eye), far);
       else {
         light = lit(tint, n, p, 0.); float day = dot(n, sun);  // the shadow maps do for the sun: the mountain stands alone
-        if (day > 0.) light += tint*SUNLIGHT*day*.36*underClouds(p)*mapped(p, n)*exp(-far/FAR);
+        if (day > 0.) light += tint*SUNLIGHT*day*.44*underClouds(p)*mapped(p, n)*exp(-far/FAR);
       }
       light += tint*vec3(1., .24, .04)*DIM*(max(dot(n, glow.xyz), 0.)*2.2 + .4*glow.w)*exp(-far/FAR);
 
@@ -297,7 +297,7 @@ const FINISH = 'color = vec4(lit(c, normalize(normal), p, 1.), 1.);';
       film = (.25 + .75*smoothstep(1.7, .4, at.y + 1.8*(a.r - .5)))*smoothstep(.25, .75, b.r);
       float sand = sandy(at.xz);
       film *= 1. - .85*sand*smoothstep(.15, .5, at.y);
-      return mix(mix(vec3(.068, .070, .080), vec3(.17, .165, .172), b.g*.6 + a.b*.4), vec3(.110, .112, .122)*(.8 + .4*b.a), sand)*mix(1., .65, film);
+      return mix(mix(vec3(.068, .070, .080), vec3(.17, .165, .172), b.g*.6 + a.b*.4), vec3(.150, .148, .155)*(.8 + .4*b.a), sand)*mix(1., .65, film);
     }
     vec3 shine(vec3 n, vec3 at) {
       vec3 way = normalize(at - eye), r = reflect(way, n), half_ = normalize(sun - way);
@@ -461,11 +461,11 @@ const steam = (x, z, size, more) => {
     uniform vec4 foot; in vec3 at; out vec4 color;
     // Lengths are in sizes of the cloud, from where the lava meets the sea.
     float puff(vec3 p, bool fine) {
-      vec2 q = p.xz - vec2(.16*p.y + .06*p.y*p.y, 0.); float r = length(q*vec2(1., 1.2))/(.30 + .34*p.y);
+      vec2 q = p.xz - vec2(.16*p.y + .06*p.y*p.y, 0.); float r = length(q*vec2(1., 1.2))/(.28 + .34*p.y + .42*exp(-p.y*7.));  // it spreads over the sea before it rises
       if (r > 1.6 || p.y < -.05) return 0.;
       float n = textureLod(noise, vec3(q.x*.70, p.y*.70 - time, q.y*.70 + foot.w*.01), 0.).g - .42 + .55*(textureLod(noise, vec3(q.x*1.7, p.y*1.5 - 2.*time, q.y*1.7), 0.).g - .42);
-      if (fine) n += .42*(textureLod(noise, vec3(q.x*3.9, p.y*3.5 - 5.*time, q.y*3.9), 0.).a - .42);
-      return smoothstep(0., .5, 1. - r + n*1.35 - .13*p.y*p.y)*smoothstep(3., 1.2, p.y);
+      if (fine) n += .32*(textureLod(noise, vec3(q.x*3.9, p.y*3.5 - 5.*time, q.y*3.9), 0.).a - .42);
+      return smoothstep(0., .6, 1. - r + n*1.5 - .13*p.y*p.y - .35*exp(-p.y*7.))*smoothstep(3., 1.2, p.y);
     }
     void main() {
       vec3 way = normalize(at - eye), start = (at - foot.xyz)/foot.w, light = vec3(0.);
@@ -475,7 +475,7 @@ const steam = (x, z, size, more) => {
         if (thick < .01) continue;
         float depth = puff(p + sun*.14, false)*.3 + puff(p + sun*.55, false)*.7;
         vec3 fire = p - vec3(0., .02, .1);
-        vec3 glow = SUNLIGHT*(.85*exp(-depth*5.) + .15*exp(-depth*.9))*.21 + SHADE*(1. + .5*p.y) + vec3(1., .25, .05)*DIM*(.55/(dot(fire, fire)*3. + .12) + .08);
+        vec3 glow = SUNLIGHT*(.85*exp(-depth*5.) + .15*exp(-depth*.9))*.15 + SHADE*(1. + .5*p.y) + vec3(1., .25, .05)*DIM*(.55/(dot(fire, fire)*3. + .12) + .08);
         float part = through*(1. - exp(-thick*stride*7.));
         light += part*glow*.85; through -= part;
       }
