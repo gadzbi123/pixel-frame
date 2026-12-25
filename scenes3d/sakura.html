@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>sakura</title>
+<style>html, body { margin: 0; background: #000 }</style>
+<script type="importmap">{"imports": {"three": "/three/build/three.module.js"}}</script>
+<script type="module">
+// Early morning in a Japanese garden: old cherry trees in blossom over a pond, a red bridge, a cascade, and Fuji far behind.
+import { THREE, width, height } from './stage.js';
+import { mergeGeometries } from '/three/examples/jsm/utils/BufferGeometryUtils.js';
+import { studio, waves, relief, relieved } from './kit.js';
+import { cloudy } from './light.js';
+
+const camera = new THREE.PerspectiveCamera(40, width/height, .2, 30000);
+camera.position.set(0, 1.55, 0);
+camera.rotation.set(.045, 0, 0, 'YXZ');
+
+const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a)/(b - a))); return t*t*(3 - 2*t); };
+const curve = points => v => {  // a smooth line through [place, value], places falling
+  let i = 1;
+  while (i < points.length - 1 && points[i][0] > v) i++;
+  const [[a, p], [b, q]] = [points[i - 1], points[i]];
+  return p + (q - p)*smooth(a, b, v);
+};
+
+// The lie of the land: a pond, a stream that comes down to it, and the sides of the valley.
+const roll = relief(9, { octaves: 4 }), rough = relief(3, { octaves: 5 }), crest = relief(4, { octaves: 6, ridges: .5 });
+const LEFT = curve([[4, -1.6], [-3, -1.75], [-6, -2.7], [-10, -4.3], [-15, -6.2], [-19, -5.2], [-25, -5.6], [-30, -3.8], [-34, -1.6]]);
+const RIGHT = curve([[4, 2.2], [-3, 2.3], [-6, 3.3], [-10, 4.7], [-15, 6.4], [-19, 5.5], [-25, 5.8], [-30, 4.6], [-34, 2.6]]);
+const STREAM = curve([[-32, .5], [-38, .9], [-45, .2], [-60, 2], [-90, -3]]);
+const FALLS = [[-33.9, -.3], [-34.3, 1.15], [-37.2, 1.4], [-37.7, 2.9], [-41.0, 3.2], [-41.5, 4.7], [-45.5, 5.2], [-60, 6.6], [-140, 14]];  // the bed of the stream: [z, y]
+const bed = z => {
+  let i = 1;
+  while (i < FALLS.length - 1 && FALLS[i][0] > z) i++;
+  const [[a, p], [b, q]] = [FALLS[i - 1], FALLS[i]];
+  return p + (q - p)*Math.min(1, Math.max(0, (z - a)/(b - a)));
+};
+const shore = (x, z) => Math.max(LEFT(z) - x, x - RIGHT(z), -33.6 - z) + .30*roll(x*.45, z*.45);  // metres from the water, less than 0 in the pond
+const ground = (x, z) => {
+  const s = shore(x, z), d = Math.hypot(x, z), a = Math.abs(x), far = -z;
+  if (s < 0) return Math.max(-1.3, s*.7) - .02;
+  let y = .62*(1 - Math.exp(-s*1.3)) + .07*rough(x*.9, z*.9) + .16*roll(x*.21, z*.21)*smooth(0, 3, s);
+  y += .17*Math.max(0, a - 9)*smooth(9, 26, a) + (4.6 + .9*roll(x*.09, z*.09))*smooth(32, 50, far) + .07*Math.max(0, far - 50);  // the sides and the end of the valley
+  if (far > 33) {
+    const off = Math.abs(x - STREAM(z));
+    y += (bed(z) - .25 + .9*smooth(1.2, 3.2, off) - y)*smooth(6.5, 2.8, off)*smooth(90, 60, far);
+  }
+  if (d > 70) {
+    const side = Math.abs(Math.atan2(x, far) + .03);
+    const hills = smooth(90, 330, d)*(9 + 26*(roll(x*.0072, z*.0072) + .4)) + smooth(420, 1000, d)*(30 + 60*crest(x*.0024 + 4, z*.0024)) + smooth(1100, 2400, d)*(70 + 120*crest(x*.0011 + 9, z*.0011));
+    y += Math.max(0, hills)*(.55 + 1.5*smooth(.10, .75, side));
+  }
+  return y;
+};
+const AIR = `
+const vec3 SUNLIGHT = vec3(1., .72, .45)*10.;
+const vec3 SHADE = vec3(.33, .34, .41);
+const float FAR = 460.;
+float open(vec3 at) { return 1.; }
+vec3 sky(vec3 way) {
+  float up = max(way.y, 0.), toward = max(dot(way, sun), 0.);
+  vec3 c = mix(vec3(.90, .64, .58), vec3(.40, .54, .84), smoothstep(0., .30, up));
+  c = mix(c, vec3(.15, .31, .66), smoothstep(.20, .75, up));
+  return c + vec3(1., .64, .34)*(.38*pow(toward, 7.) + .95*pow(toward, 45.));
+}`;
+const CLOUDS = { height: 200, size: 30, cover: .50, drift: [36, 6], dark: .12, clear: [0, -8, 20] };  // small, so that light and shade are seen to cross the garden; the old trees in front stay in the sun
+const LANTERN = [-6.05, ground(-6.05, -14.2) - .03, -14.2];
+const { world, next, paint, add, solid, stones, trees, firs, land, water, standing, shoot } = await studio({
+  camera, sun: [-.344, .276, -.897],  // low, behind the left tree
+  clouds: CLOUDS, reach: 130, scale: 2, grid: [32, 130, 900],
+  lamps: [{ at: [LANTERN[0], LANTERN[1] + 1.12, LANTERN[2]], color: [.13, .06, .019], size: .14 }],  // weak: every place within its reach asks the distance field for its shadow
+  fill: [{ way: [.35, .55, .8], color: [.38, .37, .42] }],  // the bright sky behind the camera
+  air: AIR });
+
+const V = (...v) => new THREE.Vector3(...v), between = (a, b) => a + (b - a)*next();
+const FOR_VIEW = 1, FOR_MIRROR = 2, FOR_SHADOW = 4;
+const drawn = (mesh, wanted) => {  // leaves a mesh out of the passes that do not need it
+  const { geometry } = mesh, all = geometry.instanceCount;
+  mesh.onBeforeRender = (renderer, scene, from) => { geometry.instanceCount = wanted & (from === camera ? FOR_VIEW : from.isPerspectiveCamera ? FOR_MIRROR : FOR_SHADOW) ? all : 0; };
+  return mesh;
+};
+
+// The garden ---------------------------------------------------------------------
+
+const MOSS = `
+// Moss, with bare soil and fallen petals on it. thick: how many petals there are, 0 to 1.
+vec3 petals(vec3 at, vec3 under, float thick, float far) {
+  vec2 p = at.xz/.030, cell = floor(p), own = vec2(dice(cell), dice(cell + 31.7)), q = turn(own.x*40.)*(fract(p) - .3 - .4*own.yx);
+  float one = step(own.y, thick*.5)*smoothstep(.40, .30, length(q*vec2(1., 1.5)))*smoothstep(16., 9., far);
+  return mix(mix(under, vec3(.66, .40, .47), thick*.55*smoothstep(6., 16., far)*(.5 + grit(at, 1.3).g)), mix(vec3(.62, .34, .41), vec3(.82, .58, .64), own.x), one);
+}
+vec3 mossy(vec3 at) {
+  vec4 a = grit(at, .23), b = grit(at, 1.7), c = grit(at, 6.);
+  return mix(vec3(.050, .085, .016), vec3(.19, .25, .045), clamp(.25 + a.r*.6 + (b.g - .4)*.9 + (c.b - .5)*.7, 0., 1.));
+}`;
+const thinned = (geometry, across, every, wanted = () => true) => {  // fewer triangles: every n-th row and column of a sheet, and only where wanted
+  const { array } = geometry.attributes.position, down = array.length/3/across, index = [];
+  for (let j = every; j < down; j += every) for (let i = every; i < across; i += every) {
+    const c = j*across + i, b = c - every, a = c - every*across, d = a - every;
+    if ([a, b, c, d].some(k => wanted(array[3*k + 1]))) index.push(c, b, a, b, d, a);
+  }
+  geometry.setIndex(index);
+};
+land({ height: ground, from: 1.6, to: 4200, fan: 1.3, rows: 460, columns: 400, deep: .045, close: 13, reach: 28,
+  grain: 'float grain(vec3 at) { return mirrored ? DEEP*.5 : DEEP*clamp(grit(at, .8).g*.62 + grit(at, 4.3).a*.46 - .10, 0., 1.); }', tint: `${MOSS}
+vec3 tint(vec3 at, inout vec3 normal, float far) {
+  vec4 a = texture(noise, at*.09), b = grit(at, .5);
+  vec3 soil = mix(vec3(.060, .042, .028), vec3(.13, .095, .062), b.r);
+  vec3 c = mix(mossy(at), soil, smoothstep(.56, .70, b.r*.6 + a.b*.5)*.8);
+  float flat_ = smoothstep(12., 28., far); c *= 1. + .9*flat_;  // seen at a flat angle, moss and grass have the light behind them
+  float thick = smoothstep(.34, .74, a.r + .35*(b.g - .4)); c = petals(at, c, thick*thick*smoothstep(80., 30., far)*mix(.25, 1., smoothstep(5., 13., far)), far);
+  vec3 wood = mix(vec3(.020, .036, .016), vec3(.075, .095, .030), grit(at, .02).g)*(.6 + .7*grit(at, .13).a);
+  wrap_ = mix(.25, .70, flat_);
+  return mix(mix(c, vec3(.035, .030, .024), smoothstep(.10, -.05, at.y)), wood, smoothstep(60., 110., far));
+}` });
+world.children.forEach((mesh, i) => thinned(mesh.geometry, [900, 400][i], [2, 1][i], y => y > -.1));
+
+const RIPPLES = waves({ height: .0048, seconds: 8, from: 8, to: 25, wind: .5, spread: 2.6, count: 20 });
+const pond = water({ waves: RIPPLES, from: 3.5, to: 38, fan: 1.4, rows: 240, columns: 180 });
+{ // The kit's water, but clear at the edge, where its bed shows, calm in some places, and with rings where something touched it.
+  const wide = 128, long_ = 256, depth = new Uint8Array(wide*long_);
+  for (let j = 0; j < long_; j++) for (let i = 0; i < wide; i++) depth[j*wide + i] = 255*Math.min(1, Math.max(0, -ground(-9 + 18*(i + .5)/wide, -36*(j + .5)/long_)/1.3));
+  const hollow = new THREE.DataTexture(depth, wide, long_, THREE.RedFormat, THREE.UnsignedByteType);
+  hollow.minFilter = hollow.magFilter = THREE.LinearFilter; hollow.unpackAlignment = 1; hollow.needsUpdate = true;
+  const rings = [];
+  while (rings.length < 8) { const z = -between(4.5, 17), x = between(LEFT(z), RIGHT(z)); if (shore(x, z) < -.5) rings.push(`vec4(${[x, z, next(), between(.5, 1)].map(v => v.toFixed(3)).join(', ')})`); }
+  const { vertexShader, uniforms: { mirror } } = pond.material;
+  pond.material = paint('', `${RIPPLES}
+    uniform sampler2D mirror, hollow; in vec3 at; in vec2 rest; out vec4 color;
+    const vec4 RINGS[8] = vec4[](${rings.join(', ')});
+    float deep(vec2 p) { return textureLod(hollow, vec2((p.x + 9.)/18., -p.y/36.), 0.).r*1.3; }
+    void main() {
+      vec3 way = at - eye, normal; float far = length(way); way /= far;
+      swell(rest, far*.0011/max(.06, -way.y)*.35, normal);
+      float breath = smoothstep(.40, .66, texture(noise, vec3(rest*vec2(.045, .10) + .1, .2 + .05*sin(TURN*time))).r);  // breaths of wind roughen it
+      normal.xz *= mix(.22, 1.5, breath) + .8*smoothstep(-27., -33., rest.y);
+      if (far < 26.) for (int i = 0; i < 8; i++) {
+        vec4 one = RINGS[i]; vec2 d = rest - one.xy; float r = length(d) + 1e-4, age = fract(time + one.z), front = age*3.4;
+        normal.xz += d/r*sin((r - front)*39.)*exp(-pow((r - front)/.20, 2.) - front*1.15)*.16*one.w*smoothstep(0., .02, age)*smoothstep(26., 8., far);
+      }
+      normal = normalize(normal);
+      float facing = max(dot(-way, normal), .02), shine = .02 + .98*pow(1. - facing, 5.);
+      vec2 spot = gl_FragCoord.xy/vec2(textureSize(mirror, 0)*2) + normal.xz*vec2(.55, .9)*min(1., 30./(far + 20.));
+      vec3 seen = textureLod(mirror, clamp(spot, .002, .998), .2).rgb;
+      float sunny = mapped(at, vec3(0., 1., 0.))*underClouds(at);
+      // The bed: pebbles and silt, seen through more and more green water.
+      vec3 down = refract(way, normal, .75), p = at; float h = deep(at.xz);
+      for (int i = 0; i < 2; i++) { p = at - down*h/down.y; h = deep(p.xz); }
+      vec4 a = grit(vec3(p.x, 0., p.z), 1.9), b = grit(vec3(p.x, .4, p.z), 6.);
+      float net = pow(1. - abs(textureLod(noise, vec3(p.xz*.8 + normal.xz*.4, .3 + .05*sin(TURN*2.*time)), 1.).b*2. - 1.), 6.);  // sunlight gathered by the ripples
+      vec3 floor_ = mix(vec3(.10, .085, .05), vec3(.34, .30, .22), a.a*.8 + b.r*.4 - .2)*(SUNLIGHT*sunny*(.10 + .22*net) + SHADE);
+      vec3 body = mix(vec3(.010, .026, .018)*(SHADE*3. + SUNLIGHT*.10*sunny), floor_, exp(-h*(1. - 1./down.y)*vec3(1.9, 1.25, 1.6)));
+      float glint = pow(max(dot(normal, normalize(sun - way)), 0.), 700.)*24.;
+      color = vec4(haze(mix(body, seen, shine) + SUNLIGHT*sunny*glint*shine, way, far), 1.);
+    }`, { uniforms: { mirror, hollow: { value: hollow } } });
+  pond.material.vertexShader = vertexShader;
+}
+
+{ // stones along the shore, larger ones at the bridge and beside the falls
+  const list = [], put = (x, z, size) => list.push([x, Math.max(ground(x, z), -.12) - size*.25 + .02, z, size]);
+  for (const [x, z, size] of [[-1.75, -4.3, .42], [-2.45, -5.4, .50], [-1.45, -3.35, .30], [2.5, -4.6, .44], [3.1, -5.9, .36], [-3.5, -8.0, .46], [4.1, -8.9, .62], [-5.0, -11.8, .70], [5.4, -12.2, .55],
+                              [-5.6, -17.8, .95], [-6.1, -20.6, 1.0], [6.0, -18.2, 1.05], [6.0, -21.4, .9], [2.0, -7.6, .17], [-1.9, -9.8, .21]]) put(x, z, size);
+  for (let z = -4.6; z > -31; z -= between(.35, 1.5)) for (const side of [LEFT, RIGHT]) if (next() < .72) put(side(z) + between(-.25, .25), z, between(.12, .24) + .42*next()**3);
+  for (const [y, z] of [[0, -33.8], [1.2, -34.8], [1.4, -37.2], [2.9, -38.2], [3.2, -41.2], [4.8, -42.2], [5.4, -47]]) for (const side of [-1, 1])
+    for (let i = 0; i < 3; i++) { const size = between(.55, 1.15); list.push([STREAM(z) + side*(1.5 + i*1.1 + between(0, .4)), y - .1 + i*.2, z + between(-.5, .5), size]); }
+  const before = world.children.length;
+  for (const [z, y] of [[-34.3, .95], [-33.8, .05], [-33.6, .0], [-37.7, 2.7], [-37.2, 1.5], [-41.5, 4.5], [-41.0, 3.2]]) for (let i = 0; i < 3; i++) list.push([STREAM(z) + between(-1.8, 1.8), y, z + between(-.1, .2), between(.16, .40)]);  // in the falls
+  stones(list, { deep: .03, grain: 'float grain(vec3 at) { return mirrored ? DEEP*.5 : DEEP*clamp(grit(at, 1.1).g*.60 + grit(at, 5.2).r*.60 - .12, 0., 1.); }', tint: `${MOSS}
+    vec3 tint(vec3 at, inout vec3 normal, float far) {
+      vec4 a = grit(at, .8), b = grit(at, 4.5);
+      vec3 rock = mix(vec3(.085, .080, .075), vec3(.27, .255, .235), a.r*.7 + b.g*.5 - .1);
+      rock = mix(rock, vec3(.36, .37, .32), smoothstep(.60, .68, b.r*.5 + a.b*.5)*.6);  // lichen
+      float moss = smoothstep(.40, .75, normal.y*.75 + (a.g - .4)*1.1 + (b.b - .5)*.4);
+      wrap_ = .3*moss;
+      vec3 c = mix(rock, mossy(at)*1.15, moss);
+      c = petals(at, c, .16*smoothstep(.5, .9, normal.y), far);
+      return c*mix(.40, 1., smoothstep(.0, .10, at.y)*smoothstep(1.6, 2.6, length(vec2(at.x - .5, max(0., at.z + 33.)))));  // wet at the waterline and in the falls
+    }` });
+  world.children.slice(before).forEach((mesh, i) => { const [x, , z, size] = list[i], seen = size/Math.hypot(x, z); thinned(mesh.geometry, 97, seen > .07 ? 1 : seen > .035 ? 2 : 4); });
+}
+
+// Trees ----------------------------------------------------------------------------
+
+const SWAY = `
+in float flex;
+vec3 sway(vec3 p, float flex) {  // thin wood gives way to the wind, together with its flowers
+  return flex*(vec3(.030, .010, .016)*sin(TURN*2.*time + dot(p, vec3(.5, .3, .4))) + vec3(.006, .009, .007)*sin(TURN*5.*time + dot(p, vec3(1.9, 1.1, -1.4))));
+}`;
+const wood = { near: { at: [], flex: [], index: [] }, far: { at: [], flex: [], index: [] }, twigs: { at: [], flex: [], index: [] } }, blooms = [];
+const knots = relief(17, { octaves: 3 });
+// A branch along points {p, r, flex}. rugged: how uneven its thickness is.
+const tube = (to, line, sides, rugged) => {
+  const first = to.at.length/3, side = V(1, .01, 0), up = V(), way = V();
+  let run = next()*50;
+  line.forEach(({ p, r, flex, lobes = 0 }, i) => {
+    way.copy((line[i + 1] ?? line[i]).p).sub((line[i - 1] ?? line[i]).p).normalize();
+    side.addScaledVector(way, -side.dot(way)).normalize(); up.crossVectors(way, side);
+    run += i ? p.distanceTo(line[i - 1].p) : 0;
+    for (let j = 0; j < sides; j++) {
+      const a = j/sides*2*Math.PI, c = Math.cos(a), s = Math.sin(a);
+      const k = r*(1 + rugged*knots(c*.9 + run*.9, s*.9 - run*.5) + lobes*(.55 + .45*Math.cos(5*a + 2*c)));
+      to.at.push(p.x + (side.x*c + up.x*s)*k, p.y + (side.y*c + up.y*s)*k, p.z + (side.z*c + up.z*s)*k); to.flex.push(flex);
+      if (i) { const e = first + i*sides + j, f = first + i*sides + (j + 1)%sides; to.index.push(e - sides, e, f - sides, f - sides, e, f); }
+    }
+  });
+};
+const chance = () => V(next() + next() - 1, next() + next() - 1, next() + next() - 1);
+// What grows from a branch: level 1 are boughs, 2 branches, 3 twigs. Flowers sit on everything that is thin.
+const LONG = [0, 1.9, .85, .36], APART = [.24, .17, .12], BEND = [0, .17, .28, .34];
+const SUN = V(-.344, .276, -.897).normalize(), beforeSun = (p, near) => p.clone().sub(camera.position).angleTo(SUN) < near;  // the crowns leave a gap through which it shows
+const flowers = ({ p, r, flex }, way, tree) => {
+  if (beforeSun(p, .022 + .034*next())) return;
+  const out = chance().addScaledVector(way, -.3).add(V(0, .12, 0)).normalize();
+  blooms.push({ p: p.clone().addScaledVector(out, r), out, size: tree.coarse*between(.80, 1.25), flex, tone: tree.tone + between(-.18, .18) });
+};
+const branch = (tree, from, way, long, thick, level, flex) => {
+  const step = [0, .13, .09, .07][level]*Math.max(1, tree.coarse*.7), count = Math.max(3, Math.round(long/step)), line = [], p = from.clone();
+  let own = next()*APART[level];  // how far back the last twig is
+  way = way.clone();
+  for (let i = 0; i <= count; i++) {
+    const s = i/count, r = thick*(1 - [0, .92, .80, .68][level]*s) + .0012;
+    line.push({ p: p.clone(), r, flex });
+    if (grown(tree, line.at(-1), way, s, level, own += step)) own = 0;
+    way.addScaledVector(chance(), BEND[level]).add(V(0, level === 1 ? .012 - .05*s : -.035, 0)).normalize();
+    p.addScaledVector(way, step); flex = Math.min(1, flex + step*[0, .22, .55, 1][level]);
+  }
+  if (tree.near || level < 3) tube(thick > .035 ? wood[tree.near ? 'near' : 'far'] : wood.twigs, line, thick > .035 ? Math.round(8 + thick*(tree.near ? 90 : 20)) : thick > .012 ? 5 : 3, thick > .035 ? .22 : .1);
+};
+const grown = (tree, node, way, s, level, own) => {
+  const sprouts = level < 3 && s > .12 && !beforeSun(node.p, .06) && own > APART[level]*(.8 + .6*next())*Math.sqrt(tree.coarse);
+  if (sprouts) {
+    const side = V().crossVectors(way, V(0, 1, 0)).normalize().multiplyScalar(next() < .5 ? -1 : 1), a = between(.65, 1.15);
+    const to = way.clone().multiplyScalar(Math.cos(a)).addScaledVector(side, Math.sin(a)*between(.5, 1)).add(V(0, between(-.15, .60), 0)).normalize();
+    branch(tree, node.p, to, LONG[level + 1]*(1.1 - .55*s)*between(.55, 1.25)*(level ? 1 : tree.full), Math.min(node.r*.62, [.055, .020, .0065][level]), level + 1, node.flex);
+  }
+  if (node.r < .022) for (let k = next()*1.2 + (level > 1 ? .95 : .3); k > 1 - next()*.4; k--) flowers(node, way, tree);
+  return sprouts;
+};
+// A limb follows a line of points by hand, and boughs grow from it.
+const limb = (tree, points, thick, thin, { lobes = 0, bare }) => {  // bare: how much of it has none
+  const line = new THREE.CatmullRomCurve3(points.map(p => V(...p))), long = line.getLength(), step = tree.near ? .06 : .16, count = Math.round(long/step), nodes = [];
+  let own = 0, flex = 0;
+  const wander = [next()*90, next()*90];
+  for (let i = 0; i <= count; i++) {
+    const s = i/count, p = line.getPointAt(s), off = thick > .25 ? .04 : .13*Math.min(1, s*5);
+    p.add(V(knots(s*long*1.1, wander[0]), knots(wander[1], s*long*1.1)*.7, knots(s*long*1.1, wander[1] + 9)).multiplyScalar(off));
+    nodes.push({ p, r: thick + (thin - thick)*s**.8, flex, lobes: lobes*Math.exp(-s*long*1.9) });
+    flex += step*.05*smooth(.35, 1, s);
+    if (s > bare && grown(tree, nodes.at(-1), line.getTangentAt(s), .2 + .6*s, 0, own += step)) own = 0;
+  }
+  tube(wood[tree.near ? 'near' : 'far'], nodes, Math.round(tree.near ? 26 + thick*170 : 8 + thick*20), .20);
+  return nodes.at(-1).p;
+};
+const cherry = ([x, z], tall, { coarse, tone, lean = [0, 0] }) => {
+  const tree = { near: false, coarse, tone, full: tall/6 }, y = ground(x, z), fork = tall*.27, thick = tall*.045;
+  const top = limb(tree, [[x, y - .3, z], [x + lean[0]*.3, y + fork*.5, z + lean[1]*.3], [x + lean[0], y + fork, z + lean[1]]], thick, thick*.8, { lobes: .5, bare: 2 });
+  const turn = next()*6.28;
+  for (let i = 0; i < 6; i++) {
+    const a = turn + (i + .5*next())*Math.PI/3, c = Math.cos(a), s = Math.sin(a), up = between(.45, 1), out = tall*between(.45, .66)*(1.25 - .5*up), rise = tall*.68*up;
+    limb(tree, [top.toArray(), [top.x + c*out*.30, top.y + rise*.42, top.z + s*out*.30], [top.x + c*out*.68, top.y + rise*.85, top.z + s*out*.68], [top.x + c*out, top.y + rise*.92, top.z + s*out]], thick*.58, .02, { bare: .16 });
+  }
+};
+{ // the two old trees in front, limb by limb
+  const left = { near: true, coarse: 1, tone: .42, full: 1 };
+  limb(left, [[-5.05, .30, -8.7], [-4.95, 1.2, -8.6], [-4.55, 2.0, -8.45], [-4.45, 2.5, -8.4]], .38, .30, { lobes: .85, bare: 2 });
+  limb(left, [[-4.5, 2.2, -8.4], [-3.6, 3.35, -8.2], [-2.2, 4.05, -7.9], [-.7, 4.35, -7.6], [.8, 4.35, -7.4], [2.1, 4.1, -7.3]], .21, .022, { bare: .20 });
+  limb(left, [[-4.5, 2.3, -8.4], [-4.55, 3.1, -7.4], [-4.0, 3.5, -6.0], [-3.2, 3.4, -5.0], [-2.4, 3.05, -4.4]], .17, .020, { bare: .22 });
+  limb(left, [[-4.6, 2.0, -8.45], [-3.7, 2.55, -9.4], [-2.8, 2.75, -10.6], [-1.9, 2.65, -11.6]], .12, .018, { bare: .25 });
+  limb(left, [[-4.5, 2.4, -8.4], [-4.7, 3.9, -8.9], [-4.1, 5.4, -9.6], [-3.0, 6.4, -10.3]], .19, .022, { bare: .22 });
+  limb(left, [[-4.6, 2.3, -8.4], [-5.8, 3.6, -8.8], [-7.3, 4.4, -9.5], [-8.6, 4.6, -10]], .17, .022, { bare: .2 });
+  const right = { near: true, coarse: 1, tone: .62, full: 1 };
+  limb(right, [[6.05, .30, -10.6], [5.85, 1.0, -10.55], [5.55, 1.8, -10.4], [5.40, 2.4, -10.3]], .34, .27, { lobes: .85, bare: 2 });
+  limb(right, [[5.4, 2.2, -10.3], [4.7, 3.5, -10.0], [3.8, 4.4, -9.6], [2.8, 4.85, -9.2], [1.7, 4.95, -8.9]], .19, .022, { bare: .22 });
+  limb(right, [[5.4, 2.1, -10.3], [4.8, 2.95, -9.0], [4.3, 3.35, -7.4], [3.5, 3.3, -5.9]], .14, .020, { bare: .25 });
+  limb(right, [[5.4, 2.2, -10.4], [6.6, 3.4, -10.4], [7.8, 4.2, -10.0], [9.2, 4.5, -9.8]], .16, .022, { bare: .2 });
+  limb(right, [[5.4, 2.3, -10.4], [5.6, 3.8, -11.2], [5.1, 5.3, -12.0], [4.3, 6.1, -12.6]], .17, .022, { bare: .22 });
+  limb(right, [[5.4, 2.0, -10.3], [4.5, 2.6, -11.4], [3.6, 2.8, -12.6]], .11, .018, { bare: .3 });
+}
+for (const [x, z, tall, tone, lean] of [[-9.8, -18.5, 6.4, .55, [.8, .3]], [10.4, -20.5, 6.8, .35, [-.8, .3]], [-8.2, -28, 6.0, .7, [.6, 0]], [9.2, -31, 6.4, .6, [-.7, 0]]]) cherry([x, z], tall, { coarse: 1.55, tone, lean });
+for (const [x, z, tall, tone] of [[-13, -37, 6.5, .4], [13.5, -40, 6.5, .55], [-7.5, -44, 6, .6], [8.5, -49, 6, .35], [-17, -29, 7, .5], [18, -31, 7, .7], [-15, -56, 7, .45], [17, -58, 7, .5], [-22, -46, 7, .6], [24, -50, 8, .4], [-8, -62, 6.5, .5], [11, -68, 7, .55]]) cherry([x, z], tall, { coarse: 3.5, tone });
+
+{ // how much sun and sky gets through the crowns to each cluster, from a grid of how many flowers there are
+  const cell = .3, [w, h, d] = [200, 44, 270], low = [-30, 0, -79], thick = new Float32Array(w*h*d);
+  const index = p => {
+    const i = (p.x - low[0])/cell | 0, j = (p.y - low[1])/cell | 0, k = (p.z - low[2])/cell | 0;
+    return i < 0 || j < 0 || k < 0 || i >= w || j >= h || k >= d ? -1 : i + w*(j + h*k);
+  };
+  for (const b of blooms) thick[index(b.p)] += b.size**2;
+  const passed = (p, way, far, strong) => {
+    const q = p.clone().addScaledVector(way, cell*.8); let sum = 0;
+    for (let t = 0; t < far; t += cell) { const i = index(q); if (i < 0) break; sum += thick[i]; q.addScaledVector(way, cell); }
+    return Math.exp(-sum*strong);
+  };
+  for (const b of blooms) {
+    b.sun = passed(b.p, SUN, 5, .040);
+    b.open = .4*passed(b.p, V(0, 1, 0), 2, .035) + .3*passed(b.p, V(.7, .5, .5), 2, .035) + .3*passed(b.p, V(-.3, .4, .86), 2, .035);
+  }
+}
+blooms.forEach((b, i) => { if (i%4 === 0) standing.push(b.p.toArray()); });
+
+const bark = (to, moved, parts) => {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(to.at, 3));
+  geometry.setAttribute('flex', new THREE.Float32BufferAttribute(to.flex, 1));
+  geometry.setIndex(to.index);
+  geometry.computeVertexNormals();
+  const grain = `float grain(vec3 at) {  // plates split along the trunk, and the bands of pores that cherry bark has
+    if (mirrored) return DEEP*.5;
+    vec4 plate = grit(at*vec3(1., .42, 1.), 2.1); float band = smoothstep(.50, .72, grit(at*vec3(.5, 4.5, .5), 1.7).r);
+    return DEEP*clamp(plate.g*.85 + plate.a*.95 - band*.20 - .32, 0., 1.);
+  }`;
+  add(geometry, paint(`${SWAY}
+    out vec3 at, up;
+    ${moved ? `const float DEEP = .042;\n${grain}` : ''}
+    void main() {
+      at = position; up = normal;
+      ${moved ? 'blur_ = length(at - eye)*.0008; at += normal*(grain(at) - DEEP*.6);' : ''}
+      at += sway(position, flex);
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `in vec3 at, up; out vec4 color;
+    ${relieved(grain, .042, 24)}
+    ${MOSS}
+    void main() {
+      vec3 p = at, normal = normalize(up); float far = length(at - eye); blur_ = far*.0008;
+      normal = grained(p, normal, ${moved});
+      vec4 a = grit(p, .9), b = grit(p, 5.);
+      vec3 c = mix(vec3(.045, .032, .028), vec3(.30, .225, .19), smoothstep(.10, .95, grain(p)/DEEP + .6*(b.b - .5)));
+      c = mix(c, vec3(.38, .40, .35), smoothstep(.56, .66, a.b*.55 + b.r*.45)*.6);  // lichen
+      float moss = smoothstep(.45, .85, up.y*.7 + (a.g - .38)*1.3 + .35*smoothstep(1.7, .5, p.y) + (b.r - .5)*.4);
+      wrap_ = .3*moss;
+      color = vec4(lit(mix(c, mossy(p), moss), normal, p, 1.), 1.);
+    }`), { stands: true, parts });
+};
+bark(wood.near, true, [0, 2]);
+bark(wood.far, false, [1, 3]);
+{
+  const geometry = new THREE.BufferGeometry(), { at, flex, index } = wood.twigs;
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  geometry.setAttribute('flex', new THREE.Float32BufferAttribute(flex, 1));
+  geometry.setIndex(index);
+  geometry.computeVertexNormals();
+  add(geometry, paint(`${SWAY} out vec3 at, normal_; void main() { at = position + sway(position, flex); normal_ = normal; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }`,
+    'in vec3 at, normal_; out vec4 color; void main() { color = vec4(lit(vec3(.075, .048, .040)*(.5 + grit(at, 3.).g), normalize(normal_), at, 1.), 1.); }', { thin: true }), { parts: [0, 2] });
+}
+
+// A cluster of flowers, about 13 cm across. petal: the outline of a petal as [out, across]; without one a flower is a plain five-sided dish.
+const cluster = (count, petal) => {
+  const at = [], normal = [], spot = [], index = [], R = .023;  // R: a flower's radius
+  for (let f = 0; f < count; f++) {
+    const up = 1 - 1.45*(f + .5)/count, a = f*2.39996 + .6*next(), flat = Math.sqrt(1 - up*up), axis = V(flat*Math.cos(a), up, flat*Math.sin(a)).add(chance().multiplyScalar(.5)).normalize();
+    const heart = axis.clone().multiplyScalar(between(.026, .046)), side = V(axis.y, axis.z, -axis.x).cross(axis).normalize(), over = V().crossVectors(axis, side), own = next(), cup = between(.15, .55);
+    const put = (out, across, turn, high) => {
+      const c = Math.cos(turn), s = Math.sin(turn), x = c*out - s*across, y = s*out + c*across, r = Math.hypot(x, y);
+      const p = heart.clone().addScaledVector(side, x*R).addScaledVector(over, y*R).addScaledVector(axis, R*high);
+      const n = axis.clone().addScaledVector(side, -x*cup*1.3 + across*1.1*s).addScaledVector(over, -y*cup*1.3 - across*1.1*c).normalize();
+      at.push(...p); normal.push(...n); spot.push(Math.min(r, 1), own);
+    };
+    if (!petal) {
+      const first = at.length/3, spin = next()*6;
+      for (let i = 0; i < 5; i++) put(1, 0, spin + i*1.2566, cup*(.3 + .7*next()));
+      index.push(first, first + 1, first + 2, first, first + 2, first + 3, first, first + 3, first + 4);
+    } else {
+      const middle = at.length/3, spin = next()*6;
+      put(.01, 0, spin, 0);
+      for (let i = 0; i < 5; i++) {
+        const first = at.length/3, tilt = between(.7, 1.3);
+        for (const [out, across] of petal) put(out, across, spin + i*1.2566, cup*out*out*tilt + Math.abs(across)*.25);
+        for (let k = 1; k < petal.length; k++) index.push(middle, first + k - 1, first + k);
+      }
+    }
+  }
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  geometry.setAttribute('spot', new THREE.Float32BufferAttribute(spot, 2));
+  geometry.setIndex(index);
+  return geometry;
+};
+const PETAL_LIGHT = {  // Petals are smaller than a few pixels, so what hardly changes over one is worked out at its corners.
+  corner: `${cloudy(CLOUDS)}${AIR}
+  uniform mat4 mapAt[4]; uniform vec2 mapBias[4]; out vec4 misty; out vec3 inMap; out float towards, clear;
+  void air_(vec3 at) { vec3 way = at - eye; float far = length(way); way /= far; misty = vec4(sky(normalize(vec3(way.x, max(way.y, .01), way.z)))*.8, exp(-far/FAR)); towards = pow(max(dot(way, sun), 0.), 5.); clear = underClouds(at);
+    int i = far < 8.8 ? 0 : far < 19.5 ? 1 : far < 46. ? 2 : 3;  // which shadow map
+    inMap = (mapAt[i]*vec4(at + sun*mapBias[i].x*2., 1.)).xyz; inMap = vec3(vec2(i & 1, i >> 1)*.5 + .5*inMap.xy, inMap.z - mapBias[i].y);
+  }`,
+  // soft: how much sun gets through the flowers in front. open_: how much of the sky is in view.
+  face: `in vec4 misty; in vec3 inMap; in float towards, clear;
+  vec3 petal(vec3 tint, vec3 n, vec3 at, float soft, float open_, float thin) {
+    float d = dot(n, sun), lit_ = clear*textureLod(maps, inMap, 0.);
+    vec3 c = tint*(SUNLIGHT*max((d + .35)/1.35, 0.)*.42*lit_ + (SHADE*(1.3 + .7*n.y) + vec3(.38, .37, .42)*max(dot(n, vec3(.339, .533, .775)), 0.))*open_*vec3(1.16, .94, .90));  // light goes back and forth between pink petals
+    c += pow(tint, vec3(1.45))*1.7*SUNLIGHT*thin*(.30*abs(d) + .55*towards*(.35 + abs(d)))*mix(soft*clear, lit_, .5);
+    return mix(misty.rgb, c, misty.a);
+  }` };
+const flowering = paint(`${SWAY}${PETAL_LIGHT.corner}
+  in vec3 root, out_; in vec2 spot; in vec4 look; out vec3 at, normal_; out vec2 spot_; out vec3 light;
+  void main() {
+    float a = fract(look.y*91.7)*TURN; vec3 side = normalize(cross(out_, vec3(cos(a), .3, sin(a)))); mat3 m = mat3(side, out_, cross(side, out_));
+    at = root + sway(root, flex) + m*position*look.x;
+    normal_ = m*normal; spot_ = spot; light = look.yzw; air_(at);
+    gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+  }`, `
+  in vec3 at, normal_, light; in vec2 spot_; out vec4 color;
+  ${PETAL_LIGHT.face}
+  void main() {
+    vec3 tint = mix(vec3(.94, .61, .67), vec3(.90, .34, .46), clamp(light.x + .5*(spot_.y - .5), 0., 1.));
+    tint = mix(vec3(.70, .13, .22), tint, smoothstep(.0, .48, spot_.x));
+    color = vec4(petal(tint, normalize(normal_), at, light.y, mix(.45, 1.15, light.z), .75), 1.);
+  }`, { thin: true });
+{ // Fine flowers close by. The mirror and the shadows make do with every third one, plain and larger.
+  camera.updateMatrixWorld();
+  const shows = (p, up) => { const q = V(p.x, up*p.y, p.z).project(camera); return Math.abs(q.x) < 1.06 && Math.abs(q.y) < 1.06 && q.z < 1; };
+  const plain = cluster(6), wedges = cluster(6, [[.92, -.44], [.92, .44]]);
+  const plant = (group, shape, wanted, larger = 1) => {
+    const most = Math.floor(260000/shape.attributes.position.count);
+    for (let k = 0; k < group.length; k += most) {
+      const some = group.slice(k, k + most), geometry = shape.clone();
+      const put = (name, size, list) => geometry.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(list), size));
+      put('root', 3, some.flatMap(b => b.p.toArray())); put('out_', 3, some.flatMap(b => b.out.toArray()));
+      put('look', 4, some.flatMap(b => [b.size*larger, b.tone, b.sun, b.open])); put('flex', 1, some.map(b => b.flex));
+      geometry.instanceCount = some.length;
+      drawn(add(geometry, flowering, { casts: !!(wanted & FOR_SHADOW) }), wanted);
+    }
+  };
+  const seen = blooms.filter(b => shows(b.p, 1)), far = b => b.p.distanceTo(camera.position);
+  plant(seen.filter(b => far(b) < 4.6), cluster(6, [[.52, -.36], [.94, -.24], [.84, 0], [.94, .24], [.52, .36]]), FOR_VIEW);
+  plant(seen.filter(b => far(b) >= 4.6 && far(b) < 6.8), cluster(6, [[.66, -.42], [1, 0], [.66, .42]]), FOR_VIEW);
+  plant(seen.filter(b => far(b) >= 6.8 && far(b) < 11.5), wedges, FOR_VIEW);
+  plant(seen.filter(b => far(b) >= 11.5 && far(b) < 25 && b.open > .16), plain, FOR_VIEW);
+  plant(seen.filter((b, i) => far(b) >= 25 && b.open > .16 && i%2), plain, FOR_VIEW, 1.2);
+  plant(blooms.filter((b, i) => i%3 === 0 && shows(b.p, -1)), plain, FOR_MIRROR, 1.6);
+  plant(blooms.filter((b, i) => i%3 === 0), plain, FOR_SHADOW, 1.6);
+}
+
+// The bridge ---------------------------------------------------------------------
+
+{
+  const HALF = 5.5, WIDE = 1.05, where = { at: [.25, 0, -19.4], turn: [0, .13, 0] }, arch = u => .92 + 1.35*(1 - (u/HALF)**2);
+  const along = (deep, high, up, v, from = -HALF, to = HALF) => {  // a beam that follows the arch
+    const box = new THREE.BoxGeometry(1, high, deep, 48, 1, 1), at = box.attributes.position;
+    for (let i = 0; i < at.count; i++) { const u = from + (to - from)*(at.getX(i) + .5); at.setXYZ(i, u, arch(u) + up + at.getY(i), v + at.getZ(i)); }
+    box.computeVertexNormals();
+    return box;
+  };
+  const red = [], dark = [], planks = [];
+  for (const v of [-WIDE, WIDE]) {
+    red.push(along(.13, .30, -.20, v), along(.11, .075, .96, v, -HALF - .1, HALF + .1), along(.05, .07, .64, v), along(.05, .07, .34, v));
+    for (let i = -4; i <= 4; i++) { const u = i*HALF/5; red.push(new THREE.BoxGeometry(.095, .98, .095).translate(u, arch(u) + .44, v)); }
+    for (const u of [-HALF, HALF]) {
+      red.push(new THREE.CylinderGeometry(.115, .125, 1.9, 20).translate(u, arch(u) + .30, v));
+      const cap = [[0, .36], [.02, .33], [.045, .285], [.095, .22], [.115, .16], [.10, .10], [.075, .07], [.12, .05], [.13, .02], [.13, -.08]].map(p => new THREE.Vector2(...p));
+      dark.push(new THREE.LatheGeometry(cap, 24).translate(u, arch(u) + 1.25, v));
+    }
+    for (const u of [-2.5, 2.5]) red.push(new THREE.CylinderGeometry(.12, .13, arch(u) + 1.2, 16).translate(u, (arch(u) - 1.4)/2, v*.86));
+  }
+  for (const u of [-2.5, 2.5]) red.push(new THREE.BoxGeometry(.14, .18, 2.5).translate(u, arch(u) - .42, 0), new THREE.BoxGeometry(.09, .12, 1.8).translate(u, .55, 0));
+  for (let u = -HALF + .1; u < HALF; u += .205) planks.push(new THREE.BoxGeometry(.19, .055, 2.3).rotateZ(Math.atan(-2*1.35*u/HALF**2)).translate(u, arch(u) + between(-.006, .006), 0));
+  const grain = 'float grain(vec3 at) { return DEEP*clamp(grit(at*vec3(.5, 2.4, 2.4), 2.2).r*.8 + grit(at*vec3(.6, 3., 3.), 8.).b*.5 - .15, 0., 1.); }';
+  solid(mergeGeometries(red), [.56, .040, .018], { ...where, rough: .35, grain, deep: .006 });
+  solid(mergeGeometries(planks), [.17, .105, .07], { ...where, rough: .5, grain, deep: .008 });
+  solid(mergeGeometries(dark), [.020, .020, .022], where);
+}
+
+// Woods ----------------------------------------------------------------------------
+
+{
+  const close = [], list = [], patch = relief(21, { octaves: 4 });
+  while (list.length < 2400) {
+    const d = 95*Math.pow(2600/95, next()), a = (next() - .5)*1.5, x = Math.sin(a)*d, z = -Math.cos(a)*d;
+    if (patch(x*.012, z*.012) < -.15 || d < 600 && Math.abs(a - .04) < .27 - d*.0002) continue;
+    (d < 330 ? close : list).push([x, ground(x, z) - .5, z, between(8, 17)]);
+  }
+  for (const mesh of [firs(close, { boughs: 64 }), firs(list, { boughs: 16 })]) { drawn(mesh, FOR_VIEW); mesh.userData.casts = false; }  // too far away for more
+}
+trees([[-19, -44, 7], [-25, -50, 9], [21, -46, 7.5], [27, -40, 9], [-27, -38, 8], [-13, -66, 7], [25, -66, 9], [-24, -72, 10], [36, -58, 11]].map(([x, z, tall]) => [x, z, tall, ground(x, z)]),
+      { tints: [[.045, .075, .015], [.17, .22, .050]], leaf: .36, leaves: 5000, sway: .3 });
+
+// What grows at the edge -------------------------------------------------------------
+
+const FOR_SHORE = FOR_VIEW | FOR_SHADOW;
+const IRISES = [[-2.05, -3.7, .55], [-2.75, -5.0, .5], [-3.4, -6.7, .5], [2.75, -4.0, .5], [3.45, -5.4, .45], [-5.6, -10.6, .6], [5.6, -9.4, .5], [-6.4, -16.6, .7], [6.9, -16.4, .6]];  // clumps: [x, z, radius]
+const spread = (geometry, attributes) => {  // many of one thing: {name: [size, list]}
+  const own = new THREE.InstancedBufferGeometry();
+  for (const [name, one] of Object.entries(geometry.attributes)) own.setAttribute(name, one);
+  own.setIndex(geometry.index);
+  for (const [name, [size, list]] of Object.entries(attributes)) { own.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(list), size)); own.instanceCount = list.length/size; }
+  return own;
+};
+const sheet = (rows, columns, put) => {  // put(u, v): [x, y, z], both 0 to 1
+  const at = [], place = [], index = [];
+  for (let j = 0, c = 0; j <= rows; j++) for (let i = 0; i <= columns; i++, c++) {
+    at.push(...put(i/columns, j/rows)); place.push(i/columns, j/rows);
+    if (i && j) index.push(c, c - 1, c - columns - 1, c - 1, c - columns - 2, c - columns - 1);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  geometry.setAttribute('place', new THREE.Float32BufferAttribute(place, 2));
+  geometry.setIndex(index);
+  geometry.computeVertexNormals();
+  return geometry;
+};
+{ // Iris leaves: swords that stand in fans, some of them bent over. Smaller ones make tufts of grass.
+  const root = [], look = [];
+  for (let i = 0; i < 520; i++) {
+    const d = 2.2*Math.pow(15/2.2, next()**.8), a = (next() - .5)*1.3, x = Math.sin(a)*d, z = -Math.cos(a)*d;
+    if (shore(x, z) < .05 || rough(x*.7, z*.7) < 0) continue;
+    for (let k = 0; k < 16; k++) { root.push(x + between(-.05, .05), ground(x, z) - .01, z + between(-.05, .05)); look.push(next()*6.283, between(-.6, .6), between(.06, .21), next()); }
+  }
+  for (const [x, z, r] of IRISES) for (let i = 0; i < 26*r; i++) {
+    const a = next()*6.283, d = r*Math.sqrt(next())*1.15, px = x + d*Math.cos(a), pz = z + d*Math.sin(a), y = Math.max(ground(px, pz), -.05) - .02, fan = next()*6.283;
+    for (let k = -3; k <= 3; k++) { root.push(px + k*.008*Math.cos(fan), y, pz + k*.008*Math.sin(fan)); look.push(fan, k*.10 + between(-.05, .05), between(.32, .64)*(1 - Math.abs(k)*.07), next()); }
+  }
+  drawn(add(spread(sheet(7, 2, (u, v) => [(u - .5)*2*Math.min(1, 3.2*(1 - v))**.8*(.75 + .5*v*(1 - v)), v, Math.abs(u - .5)*.7]), { root: [3, root], look: [4, look] }), paint(`
+    in vec3 root; in vec4 look; in vec2 place; out vec3 at, normal_; out vec2 place_; out float own;
+    void main() {
+      float v = position.y, bent = look.y*(1. + v*v*(1. + 5.*step(.78, look.w)*v)) + .035*v*v*sin(TURN*2.*time + root.x*1.3 + root.z + look.w), c = cos(look.x), s = sin(look.x);
+      vec2 p = vec2(sin(bent), cos(bent))*v*look.z + vec2(cos(bent), -sin(bent))*position.x*mix(.0024, .0085, smoothstep(.18, .34, look.z));  // in the plane of the fan
+      vec3 n = normalize(vec3(-s, .15, c) + vec3(c, 0., s)*position.x*.5);
+      at = root + vec3(p.x*c, p.y, p.x*s) + vec3(-s, 0., c)*position.z*.006 + vec3(.05, 0., .03)*v*v*(look.w - .4); normal_ = n; place_ = place; own = look.w;
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `
+    in vec3 at, normal_; in vec2 place_; in float own; out vec4 color;
+    void main() {
+      vec3 n = normalize(normal_), tint = mix(vec3(.095, .175, .055), vec3(.22, .33, .10), own*.5 + .5*place_.y);
+      tint = mix(tint, vec3(.42, .36, .14), smoothstep(.90, 1., place_.y + .12*own))*(.85 + .25*smoothstep(.3, .7, fract(place_.x*5.)));
+      tiny.y = mix(.45, 1., place_.y); wrap_ = .2;
+      color = vec4(lit(tint, n, at, 1.) + through(tint, n, at, .8), 1.);
+    }`, { thin: true }), { parts: [0, 1] }), FOR_SHORE);
+}
+{ // their flowers: three petals hang down, three stand up
+  const parts = [], leaf = (long, wide, line, turn) => sheet(8, 4, (u, v) => {
+    const across = (u - .5)*2*wide*Math.sin(Math.PI*Math.min(1, v*.86 + .10))**.7*(1 + .10*Math.sin(v*19 + u*5)), [out, up] = line(v), c = Math.cos(turn), s = Math.sin(turn);
+    return [c*out*long - s*across, up*long - Math.abs(u - .5)*.25*wide, s*out*long + c*across];
+  });
+  for (let i = 0; i < 3; i++) {
+    parts.push(leaf(.062, .025, v => [.95*Math.sin(v*1.9), .42*Math.sin(v*2.4) - .75*v*v*v], i*2.094));
+    parts.push(leaf(.052, .015, v => [.38*Math.sin(v*2.5), 1.05*v], i*2.094 + 1.047));
+  }
+  const stem = sheet(1, 5, (u, v) => [.0032*Math.cos(u*6.283), -.75*v + .004, .0032*Math.sin(u*6.283)]);
+  stem.attributes.place.array.fill(-1);
+  const root = [], look = [];
+  for (const [x, z, r] of IRISES) for (let i = 0; i < 5 + 11*r; i++) {
+    const a = next()*6.283, d = r*Math.sqrt(next())*1.1, px = x + d*Math.cos(a), pz = z + d*Math.sin(a), y = Math.max(ground(px, pz), -.05);
+    root.push(px, y + between(.42, .70), pz); look.push(next(), next(), between(.85, 1.25));
+  }
+  drawn(add(spread(mergeGeometries([...parts, stem]), { root: [3, root], look: [3, look] }), paint(`
+    in vec3 root, look; in vec2 place; out vec3 at, normal_; out vec2 place_; out float own;
+    void main() {
+      mat2 m = turn(look.x*TURN); vec3 p = position*vec3(look.z, position.y < 0. && place.x < 0. ? 1. : look.z, look.z), n = normal;
+      p.xz = m*p.xz; n.xz = m*n.xz;
+      at = root + p + vec3(.022, 0., .012)*sin(TURN*2.*time + root.x*1.3 + root.z)*smoothstep(-.6, .1, position.y);
+      normal_ = n; place_ = place; own = look.y;
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `
+    in vec3 at, normal_; in vec2 place_; in float own; out vec4 color;
+    void main() {
+      vec3 n = normalize(normal_), tint = mix(vec3(.13, .055, .42), vec3(.30, .16, .62), own);
+      float vein = abs(place_.x - .5)*2.;
+      tint *= .75 + .5*smoothstep(.2, .8, abs(fract(place_.x*9. + place_.y) - .5)*2.);
+      tint = mix(tint, vec3(.85, .62, .10), smoothstep(.45, .15, place_.y)*smoothstep(.35, .05, vein));
+      if (place_.x < 0.) tint = vec3(.13, .22, .06);
+      wrap_ = .3;
+      color = vec4(lit(tint, n, at, 1.) + through(tint, n, at, place_.x < 0. ? .2 : .9), 1.);
+    }`, { thin: true }), { parts: [0, 1] }), FOR_SHORE);
+}
+{ // ferns: fronds of narrow leaves that arch out from one foot
+  const PAIRS = 26, at = [], normal = [], index = [], place = [];
+  for (let i = 0; i < PAIRS; i++) for (const side of [-1, 1]) {
+    const s = (i + 1)/(PAIRS + 1), long = .27*Math.sin(Math.PI*Math.min(1, s*.86 + .13))**.85*(1 - s*.35), first = at.length/3, slant = .30 + .35*s;
+    for (const [q, w] of [[0, 0], [.30, .5], [.30, -.5], [.70, .36], [.70, -.36], [1, 0]]) {
+      at.push(side*long*q, -.10*long*q*q, s + long*q*slant + w*.034*(1 - .35*s)); normal.push(side*-.15, 1, w*.9); place.push(q, s);
+    }
+    index.push(first, first + 1, first + 2, first + 1, first + 3, first + 2, first + 2, first + 3, first + 4, first + 3, first + 5, first + 4);
+  }
+  const frond = new THREE.BufferGeometry();
+  frond.setAttribute('position', new THREE.Float32BufferAttribute(at, 3)); frond.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  frond.setAttribute('place', new THREE.Float32BufferAttribute(place, 2)); frond.setIndex(index);
+  const root = [], look = [];
+  for (const [x, z, size] of [[-3.0, -4.35, .55], [-2.55, -6.2, .5], [-3.9, -5.6, .7], [-4.2, -7.3, .6], [3.35, -4.5, .5], [3.95, -6.6, .6], [4.7, -7.8, .7], [-3.7, -9.3, .5], [5.0, -10.0, .5], [-5.2, -12.9, .7], [6.3, -12.8, .7], [-7.0, -18.9, .9], [7.2, -19.2, .9], [-6.6, -22.4, .9], [7.0, -22.8, .9]])
+    for (let i = 0, n = 13; i < n; i++) { root.push(x, Math.max(ground(x, z), .02) - .02, z); look.push((i + .6*next())/n*6.283, size*between(.7, 1.15), between(.35, .95), next()); }
+  drawn(add(spread(frond, { root: [3, root], look: [4, look] }), paint(`
+    in vec3 root; in vec4 look; in vec2 place; out vec3 at, normal_; out vec2 place_; out float own;
+    void main() {
+      float s = position.z, bent = .95 - look.z*1.9*s + .05*sin(TURN*2.*time + root.x*2. + look.w*3.), c = cos(bent), k = sin(bent);  // rises, then arches over
+      vec3 p = vec3(position.x, s*(.55 + .30*k) + position.y - .42*look.z*s*s*s, s*(.35 + .65*c)), n = normalize(vec3(normal.x, c, normal.z*.6 - k));
+      p.x *= smoothstep(-.02, .10, s);
+      mat2 m = turn(look.x); p.xz = m*p.xz; n.xz = m*n.xz;
+      at = root + p*look.y; normal_ = n; place_ = place; own = look.w;
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `
+    in vec3 at, normal_; in vec2 place_; in float own; out vec4 color;
+    void main() {
+      vec3 n = normalize(normal_), tint = mix(vec3(.075, .15, .025), vec3(.20, .32, .06), own*.6 + .4*place_.y)*(.7 + .5*place_.x);
+      color = vec4(lit(tint, n, at, 1.) + through(tint, n, at, .85), 1.);
+    }`, { thin: true }), { parts: [0, 1] }), FOR_SHORE);
+}
+// Azaleas and clipped evergreens.
+const shrubs = (list, tints, leaf) => trees(list.map(([x, z, tall]) => [x, z, tall, ground(x, z) - .1*tall]), { tints, leaf, leaves: 2600, clumps: 24, shape: [.62, .92], sway: .15 });
+shrubs([[-7.6, -13.4, 1.1], [7.9, -14.6, 1.2], [-9.0, -15.4, 1.5], [-8.0, -23.6, 1.6], [8.6, -25.2, 1.7], [-5.0, -36.0, 1.8], [6.6, -38.0, 2.0], [10.8, -28, 1.8], [-11.6, -31, 2.0]], [[.055, .10, .02], [.17, .25, .05]], .055);
+shrubs([[-12.5, -22, 1.6], [-15, -26, 2.0], [-18, -33, 2.4], [-13.6, -29.5, 2.2], [-11, -36, 1.6], [-16, -41, 2.6], [13.8, -24, 1.8], [16.5, -28, 2.2], [20, -36, 2.4], [-9.5, -50, 2.4], [11, -52, 2.6]], [[.06, .09, .02], [.22, .28, .06]], .08);
+shrubs([[-8.2, -14.2, 1.0], [9.0, -16.4, 1.3], [-9.6, -25.2, 1.5], [7.6, -27.0, 1.4], [-6.6, -38.2, 1.8], [5.2, -40.0, 1.6], [-10.4, -40, 2.0], [11.4, -36, 1.9]], [[.10, .10, .03], [.66, .10, .26]], .055);
+
+// The lantern ----------------------------------------------------------------------
+
+{
+  const six = (top, foot, tall, y) => new THREE.CylinderGeometry(top, foot, tall, 6, 1).translate(0, y + tall/2, 0);
+  const stone = [six(.30, .34, .14, 0), six(.22, .30, .07, .14), new THREE.CylinderGeometry(.115, .135, .62, 16).translate(0, .52, 0), new THREE.CylinderGeometry(.15, .15, .05, 16).translate(0, .54, 0), six(.30, .15, .12, .83), six(.29, .30, .05, .95),
+                 six(.23, .24, .05, 1.25), six(.05, .46, .20, 1.30), six(.46, .43, .045, 1.257), new THREE.SphereGeometry(.075, 14, 10).scale(1, 1.25, 1).translate(0, 1.56, 0)];
+  for (let i = 0; i < 6; i++) { const a = (i + .5)*Math.PI/3; stone.push(new THREE.BoxGeometry(.065, .27, .065).rotateY(-a).translate(.20*Math.sin(a + Math.PI/6), 1.13, .20*Math.cos(a + Math.PI/6))); }
+  solid(mergeGeometries(stone), [.20, .195, .175], { at: LANTERN, turn: [0, .3, 0], rough: .5, moves: true, deep: .012, grain: 'float grain(vec3 at) { return DEEP*clamp(grit(at, 2.6).a*.5 + grit(at, 9.).b*.6 - .1, 0., 1.); }' });
+  solid(six(.15, .15, .24, 1.01), [.8, .7, .5], { at: LANTERN, turn: [0, .3, 0], moves: true, light: [2.6, 1.35, .48] }).userData.casts = false;
+}
+
+// Falling water ----------------------------------------------------------------------
+
+{ // Every step of the cascade is a row of strands that shoot over the edge between the rocks and fall in arcs.
+  const strands = [];
+  for (const [z, top, foot] of [[-34.3, 1.15, 0], [-37.7, 2.9, 1.3], [-41.5, 4.7, 3.1]]) for (let i = 0; i < 9; i++) {
+    const x = STREAM(z) + (i - 4)*.40 + between(-.15, .15), wide = between(.12, .42), drop = between(-.10, .10), speed = between(.5, 1.3), long_ = Math.sqrt(2*(top - foot + drop)/9.8), own = next(), slant = between(-.12, .12);
+    const strand = sheet(18, 8, (u, v) => {
+      const t = -.35 + v*(long_ + .35), fall = Math.max(0, t), across = (u - .5)*2*wide*(1 + .5*fall);
+      return [x + across + slant*fall, top + .05 + drop - 4.9*fall*fall - .05*(2*u - 1)**2, z + .1 + speed*t + .10*Math.cos(u*3 + own*9) + .05*Math.sin(u*17 + own*30)*fall];
+    });
+    const { array } = strand.attributes.place;
+    for (let k = 1; k < array.length; k += 2) array[k] = -.35 + array[k]*(long_ + .35);  // seconds since it left the edge
+    strand.setAttribute('kind', new THREE.Float32BufferAttribute(Array(array.length/2).fill([own, wide]).flat(), 2));
+    strands.push(strand);
+  }
+  add(mergeGeometries(strands), paint(`in vec2 place, kind; out vec3 at, normal_; out vec2 place_, kind_; void main() { at = position; normal_ = normal; place_ = place; kind_ = kind; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }`, `
+    in vec3 at, normal_; in vec2 place_, kind_; out vec4 color;
+    void main() {
+      float u = place_.x*kind_.y, t = place_.y, fall = smoothstep(-.05, .35, t);
+      float broad = texture(noise, vec3(u*.9 + kind_.x*7., t*.42 - time*5., kind_.x)).g, thread = texture(noise, vec3(u*3.1 + kind_.x*3., t*.5 - time*6., .5)).a, fine = texture(noise, vec3(u*7., t*1.5 - time*18., .8)).b;
+      vec3 n = normalize(normal_ + vec3(thread - .45, 0., fine - .5)); if (n.z < 0.) n = -n;
+      wrap_ = .7;
+      vec3 foam = (lit(vec3(.86, .87, .86), n, at, 1.) + through(vec3(.92, .92, .90), n, at, .8))*(.55 + 1.9*thread);
+      float body = 1. - pow(abs(place_.x*2. - 1.), 2.2), solid_ = smoothstep(.05, .50, body*.9 + (thread - .45)*1.1 + (broad - .42)*.9 + (fine - .5)*.5 - .30*fall);
+      color = vec4(foam, solid_*mix(.45, .92, fall));
+    }`, { transparent: true, depthWrite: false })).renderOrder = 2;
+}
+
+// Petals ---------------------------------------------------------------------------
+
+const [PETAL, FLAT] = [[3, 2], [2, 1]].map(([rows, columns]) => sheet(rows, columns, (u, v) => { const across = (u - .5)*2; return [across*.42*Math.sin(Math.PI*(v*.80 + .10)), .16*across*across + .22*(v - .4)**2, v - .5 - (v === 1 ? .10*(1 - Math.abs(across)) : 0)]; }));
+const PINK = 'vec3 pink(float own) { return mix(vec3(.90, .46, .56), vec3(.92, .66, .71), own); }';
+{ // on the water, in drifts
+  const root = [], look = [];
+  for (let tries = 0; root.length < 2*15000 && tries < 9e5; tries++) {
+    const z = -4 - 27*next()**1.7, x = between(LEFT(z) - .5, RIGHT(z) + .5), s = shore(x, z);
+    if (s > -.03 || next() > .02 + .9*smooth(.12, .55, roll(x*.33, z*.22) + .35*rough(x*1.7, z*1.3) + .5*Math.exp(s*1.6))) continue;
+    root.push(x, z); look.push(next(), next(), between(.016, .025));
+  }
+  drawn(add(spread(FLAT, { root: [2, root], look: [3, look] }), paint(`${RIPPLES}${PETAL_LIGHT.corner}
+    in vec2 root; in vec3 look; out vec3 at, normal_; out float own;
+    void main() {
+      vec2 p = root + .07*vec2(sin(TURN*time + root.y*.5), cos(TURN*time + root.x*.4)); vec3 up, q = position; mat2 m = turn(look.x*TURN + .5*sin(TURN*time + look.y*6.));
+      at = swell(p, .01, up); q.xz = m*q.xz; vec3 n = normal; n.xz = m*n.xz;
+      at += vec3(q.x, q.y + .12 - dot(up.xz, q.xz), q.z)*look.z; normal_ = normalize(n + vec3(up.x, 0., up.z)); own = look.y; air_(at);
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `in vec3 at, normal_; in float own; out vec4 color; ${PINK} ${PETAL_LIGHT.face}
+    void main() { color = vec4(petal(pink(own), normalize(normal_), at, 0., 1., .5), 1.); }`, { thin: true }), { casts: false }), FOR_VIEW);
+}
+{ // on the moss close by, thickest under the boughs
+  const root = [], look = [];
+  for (let tries = 0; root.length < 3*7500 && tries < 3e5; tries++) {
+    const d = 2.2*Math.pow(13/2.2, next()**.8), a = (next() - .5)*1.3, x = Math.sin(a)*d, z = -Math.cos(a)*d;
+    if (shore(x, z) < .15 || next() > .03 + smooth(.05, .6, roll(x*.5, z*.5) + .4*rough(x*1.9, z*1.9))) continue;
+    root.push(x, ground(x, z) - .006, z); look.push(next(), next(), between(.015, .023));
+  }
+  drawn(add(spread(FLAT, { root: [3, root], look: [3, look] }), paint(`${PETAL_LIGHT.corner}
+    in vec3 root, look; out vec3 at, normal_; out float own;
+    void main() {
+      mat2 m = turn(look.x*TURN), tip = turn((look.y - .5)*.9); vec3 q = position, n = normal; q.yz = tip*q.yz; n.yz = tip*n.yz; q.xz = m*q.xz; n.xz = m*n.xz;
+      at = root + q*look.z; normal_ = n.y < 0. ? -n : n; own = fract(look.y*7.); air_(at); gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `in vec3 at, normal_; in float own; out vec4 color; ${PINK} ${PETAL_LIGHT.face}
+    void main() { color = vec4(petal(pink(own), normalize(normal_), at, 0., .8, .3), 1.); }`, { thin: true }), { casts: false }), FOR_VIEW);
+}
+{ // In the air. Each belongs to a chain of petals a fixed step apart, and every loop moves the chain on by one.
+  const root = [], step = [], look = [];
+  for (let i = 0; i < 2600; i++) {
+    const d = 3.4*Math.pow(26/3.4, next()**.8), wide = d*1.5, s = [between(.6, 2.6), -between(6.5, 10), between(.1, .9)], x = (next() - .5)*wide - s[0], own = [next(), next(), between(.0070, .0105)];
+    for (let y = 2.2 + .43*d + next()*-s[1], k = 0; y > 0; y += s[1], k++) { root.push(x + k*s[0], y, -d + k*s[2]); step.push(...s); look.push(...own); }
+  }
+  drawn(add(spread(PETAL, { root: [3, root], step: [3, step], look: [3, look] }), paint(`${PETAL_LIGHT.corner}
+    in vec3 root, step, look; out vec3 at, normal_; out float own;
+    void main() {
+      float a = TURN*(floor(2. + look.x*3.)*time + look.y), b = TURN*(floor(4. + look.y*7.)*time + look.x); vec3 q = position, n = normal;
+      mat2 tip = turn(b), way = turn(a + look.y*9.); q.yz = tip*q.yz; n.yz = tip*n.yz; q.xz = way*q.xz; n.xz = way*n.xz;
+      at = root + step*time + vec3(.22*sin(a), .06*sin(2.*a), .18*cos(a))*(.4 + look.x) + q*look.z*2.; normal_ = n; own = look.x; air_(at);
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `in vec3 at, normal_; in float own; out vec4 color; ${PINK} ${PETAL_LIGHT.face}
+    void main() { color = vec4(petal(pink(own), normalize(normal_), at, .1, 1., .5), 1.); }`, { thin: true }), { casts: false }), FOR_VIEW);
+}
+
+// Mist, in slices across the view. Each asks the shadow maps whether the sun gets there: that gives the shafts of light.
+{
+  const cuts = [[4.5, 0], [9, 1], [14, 1], [20, 2], [30, 2], [46, 3], [90, 3]];  // where each begins, and which shadow map covers it
+  for (let i = 1; i < cuts.length; i++) drawn(add(spread(new THREE.PlaneGeometry(2, 2, 64, 36), { one: [1, [0]] }), paint(`${cloudy(CLOUDS)}${AIR}
+    uniform vec2 slab; out vec3 way, shine, dim;
+    void main() {
+      vec4 p = inverse(projectionMatrix)*vec4(position.xy, 1., 1.); vec3 v = p.xyz/-p.z;
+      way = transpose(mat3(viewMatrix))*v; gl_Position = projectionMatrix*vec4(v*slab.x, 1.);
+      vec3 look = normalize(way); float toward = max(dot(look, sun), 0.);
+      shine = SUNLIGHT*(.05 + 1.15*pow(toward, 14.) + .30*pow(toward, 60.))*underClouds(eye + way*mix(slab.x, slab.y, .5)); dim = mix(vec3(.46, .52, .62), sky(normalize(vec3(look.x, max(look.y, .05), look.z)))*.75, .5);
+    }`, `
+    uniform vec2 slab; in vec3 way, shine, dim; out vec4 color;
+    void main() {
+      float sunny = 0.; vec3 at = eye + way*mix(slab.y, slab.x, seed);
+      for (int i = 0; i < 2; i++) {  // no noise: every sample of a frame looks at other depths
+        vec3 p = (mapAt[MAP]*vec4(eye + way*mix(slab.y, slab.x, (seed + float(i))*.5), 1.)).xyz;
+        sunny += .5*textureLod(maps, vec3(vec2(MAP & 1, MAP >> 1)*.5 + .5*p.xy, p.z - mapBias[MAP].y), 0.);
+      }
+      float rag = texture(noise, vec3(at.x*.045 + .05*sin(TURN*time), at.y*.12, at.z*.045 + .05*cos(TURN*time))).r;
+      vec2 off = at.xz - vec2(.4, -33.); float falls = exp(-dot(off, off)*.10 - max(at.y, 0.)*.7);  // spray of the cascade
+      float thick = (.0030*exp(-at.y*.13) + .013*smoothstep(.42, .75, rag)*exp(-max(at.y - .1, 0.)*.55)*smoothstep(8., 26., slab.y) + .05*falls)*step(0., at.y);
+      float veil = 1. - exp(-thick*(slab.y - slab.x)*length(way));
+      color = vec4(shine*sunny + dim, 1.)*veil;
+    }`.replaceAll('MAP', cuts[i - 1][1]), { transparent: true, depthWrite: false, blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+          uniforms: { slab: { value: new THREE.Vector2(cuts[i - 1][0], cuts[i][0]) } } })), FOR_VIEW).renderOrder = 20 - i;
+}
+
+const BEHIND = `
+vec3 behind(vec3 way, float dither) {
+  vec3 c = sky(way);
+  // Fuji: a cone whose sides grow steeper towards the top, with snow down to a ragged line.
+  const float TALL = .222;
+  float across = (atan(way.x, -way.z) - .035)/TALL, up = way.y/length(way.xz)/TALL;
+  float edge = textureLod(noise, vec3(across*1.1, .3, .8), 0.).b - .5;
+  float side = .085 + 1.16*(-log(clamp(up, .02, 1.))) + edge*.03;
+  if (up > .02 && up < .972 + .06*edge && abs(across) < side) {
+    float a = asin(clamp(across/side, -1., 1.)), low = 1. - up;
+    vec4 f = textureLod(noise, vec3(a*.9, up*.10, .4), 0.), g = textureLod(noise, vec3(a*2.9 + .2*f.r, up*.22, .1), 0.), k = textureLod(noise, vec3(a*6.1 + .5*g.r, up*.9, .7), 0.);
+    float ribs = ((f.b - .5)*.8 + (g.b - .5)*.9 + (k.b - .5)*.5)*smoothstep(-.05, .35, low);
+    vec3 n = normalize(vec3(sin(a + ribs*2.2), .75, cos(a + ribs*2.2)*.8));
+    float snow = smoothstep(-.04, .05, up - .52 + ribs*.55);
+    float lit_ = max(dot(n, normalize(vec3(-.85, .35, .05))), 0.);
+    vec3 tint = mix(vec3(.10, .12, .17), vec3(.80, .82, .90), snow);
+    vec3 cone = tint*(vec3(.30, .42, .78)*(.56 + .4*n.y) + vec3(1., .70, .50)*1.2*lit_);
+    c = mix(cone, vec3(.86, .74, .76), mix(.70, .06, smoothstep(.12, .66, up)));
+  }
+  c += SUNLIGHT*(5.*smoothstep(.99990, .99998, dot(way, sun)) + .22*pow(max(dot(way, sun), 0.), 900.));
+  if (way.y > .02) {  // thin high clouds
+    vec2 p = way.xz/(way.y + .12);
+    float a = textureLod(noise, vec3(p.x*.13 + .1, p.y*.34, .2 + .04*sin(TURN*time)), 0.).r, b = textureLod(noise, vec3(p.x*.47 + a*.4, p.y*1.3, .6 + .04*cos(TURN*time)), 0.).b;
+    float veil = smoothstep(.52, .90, a*.75 + b*.32)*smoothstep(.02, .16, way.y);
+    c = mix(c, mix(vec3(.80, .72, .74), vec3(1.7, 1.25, .95), pow(max(dot(way, sun), 0.), 3.)), veil*.6);
+  }
+  return c;
+}`;
+shoot({ behind: BEHIND, exposure: 1.12, glow: .10 });
+</script>

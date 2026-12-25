@@ -34,6 +34,10 @@
     "rendered": "scenes3d/tsunami.html",
     "weather": "own"
   },
+  "sakura": {
+    "rendered": "scenes3d/sakura.html",
+    "weather": "own"
+  },
   "woodland": {
     "title": "Bridalveil Falls from Valley View Yosemite CA 2023-07-13 18-05-30 1",
     "author": "G. Edward Johnson",
