@@ -84,6 +84,7 @@ def fetch() -> None:
 
 def model(name: str, threads: int = 1):
     import onnxruntime  # here, so that everything else works without it
+    onnxruntime.disable_telemetry_events()  # it would tell its maker about its use
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads, options.inter_op_num_threads = threads, 1
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")  # leave the processor to the frame
