@@ -1039,13 +1039,30 @@ class Cancelled(Exception):
     """Another scene is wanted now."""
 
 
-def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_FRAMES, wanted=lambda: True) -> Loop:
-    """Read a whole scene. Raises Cancelled between two frames once it is not wanted any more."""
+def memory(kind: str) -> int:
+    """MemTotal or MemAvailable in bytes. Plenty where the system does not say."""
+    try:
+        return next(int(line.split()[1])*1024 for line in open("/proc/meminfo") if line.startswith(kind + ":"))
+    except (OSError, StopIteration):
+        return 1 << 50
+
+
+def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_FRAMES, wanted=lambda: True,
+                spare: int = 0) -> Loop:
+    """Read a whole scene. Raises Cancelled between two frames once it is not wanted any more, and
+    MemoryError if fewer than spare bytes would be left: a Pi out of memory stands still until it is restarted."""
     def paced(items):
         for item in items:
             if not wanted():
                 raise Cancelled
+            if spare and memory("MemAvailable") < spare/2:  # something else has taken it since
+                raise MemoryError
             yield item
+
+    def room(count):
+        if spare and memory("MemAvailable") < count*size[0]*size[1]*2 + spare:
+            raise MemoryError
+        return np.empty((count, size[1], size[0]), np.uint16)
     filmed = video.is_video(path)
     count, frames = read_frames(path, size, 1 if filmed else limit)
     first, duration = next(frames)
@@ -1053,8 +1070,7 @@ def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_F
     stars = find_stars(first, sky)
     if filmed:
         clip = video.probe(path, min(limit, video.MOST_FRAMES))
-        count, pictures = clip.count, video.packed(path, size, clip)
-        packed = np.empty((count, size[1], size[0]), np.uint16)
+        packed, pictures = room(clip.count), video.packed(path, size, clip)
         ends = []
         for index, picture in enumerate(paced(pictures)):
             packed[index] = picture
@@ -1062,7 +1078,7 @@ def decode_loop(name: str, path: Path, size: tuple[int, int], limit: int = MAX_F
         count = len(ends)
         packed = packed[:count]
     else:
-        packed = np.empty((count, size[1], size[0]), np.uint16)
+        packed = room(count)
         packed[0], ends = fastpixels.pack(first), [duration]
         for index, (pixels, duration) in enumerate(paced(frames), 1):
             packed[index] = fastpixels.pack(pixels)
@@ -1083,10 +1099,12 @@ class LoopCache:
     """Decoded loops, filled in the background one at a time: each can take 1.2 GB.
 
     Loops are kept per version of a scene's files, so a replaced picture decodes afresh."""
-    AGAIN = 30  # seconds before another try, when a decode failed for lack of time or memory
+    AGAIN = 30  # seconds before another try, when a decode took too long
+    LOOK = 5    # and when there was too little memory: the loop on the wall may be gone by then
 
     def __init__(self, pictures: Pictures, size: tuple[int, int]):
         self.pictures, self.size = pictures, size
+        self.spare = memory("MemTotal")//10  # to stay free for everything else on the computer
         self.loops: dict[tuple, Loop] = {}
         self.stills: dict[tuple, Loop] = {}  # the first frame of the loop that was begun last
         self.failed: list[tuple] = []  # (name, version, why) of files that cannot be shown
@@ -1142,13 +1160,14 @@ class LoopCache:
             try:
                 if key not in self.stills:
                     self.stills = {key: decode_loop(key[0], key[1][0], self.size, 1)}
-                loop = decode_loop(key[0], key[1][0], self.size, wanted=lambda: self.wanted == key)
+                loop = decode_loop(key[0], key[1][0], self.size, wanted=lambda: self.wanted == key, spare=self.spare)
             except Cancelled:
                 continue
             except (MemoryError, subprocess.TimeoutExpired) as error:  # the file may be fine
-                print(f"Cannot decode {key[0]} now: {type(error).__name__}", file=sys.stderr, flush=True)
+                if key not in self.resting:
+                    print(f"Cannot decode {key[0]} now: {type(error).__name__}", file=sys.stderr, flush=True)
                 with self.lock:
-                    self.resting = {key: time.monotonic() + self.AGAIN}
+                    self.resting = {key: time.monotonic() + (self.LOOK if isinstance(error, MemoryError) else self.AGAIN)}
                     if self.wanted == key:
                         self.wanted = None
                 continue

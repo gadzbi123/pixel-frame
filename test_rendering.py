@@ -4,6 +4,7 @@ import tempfile
 import threading
 import time
 import unittest
+import weakref
 from pathlib import Path
 from unittest.mock import patch
 
@@ -524,6 +525,28 @@ class WholeFrameTests(unittest.TestCase):
             self.play(5)
         self.assertEqual((self.status.scene, len(self.frame.loop.frames)), ("lantern", 4))
         self.assertGreater(len({int(image[0, 0]) for image in self.play(2)}), 3)
+
+    def test_with_little_memory_a_scene_waits_as_a_still_until_the_last_one_has_gone(self):
+        shades = [Image.new("RGB", (64, 36), (shade, shade, shade)) for shade in (80, 120, 160, 200)]
+        shades[0].save(self.folder/"lantern.gif", save_all=True, append_images=shades[1:], duration=250, loop=0)
+        self.frame.pictures.scan()
+        last, seen = weakref.ref(self.frame.loop), []
+
+        def memory(_kind):  # enough for the four frames and what is to stay free, but not beside the last loop
+            seen.append(last() is None)
+            return 5*64*36*2 + self.frame.cache.spare - (last() is not None)*2*64*36*2
+        self.frame.cache.spare = 1000
+        with patch.object(pf, "memory", memory), patch.object(pf.LoopCache, "LOOK", .05):
+            self.frame.control.say("show the lantern")
+            self.play(6)
+            time.sleep(.2)
+            self.play(1)
+            self.assertEqual((self.status.scene, len(self.frame.loop.frames)), ("lantern", 1))
+            self.play(12)
+            time.sleep(.2)
+            self.play(8)
+        self.assertEqual((self.status.scene, len(self.frame.loop.frames)), ("lantern", 4))
+        self.assertEqual((seen[0], seen[-1]), (False, True))
 
     def test_the_last_request_wins_and_only_one_scene_is_decoded_at_a_time(self):
         running, most, decode = [0], [0], pf.decode_loop

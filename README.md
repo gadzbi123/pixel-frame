@@ -298,6 +298,8 @@ last-to-first transition, and refreshes the posters for
 The player decodes a scene in the background and keeps its frames in memory, in
 the display's RGB565 format: up to 1.2 GB for a filmed loop. The next scene is
 decoded in the last 90 seconds before its turn, so two are in memory only then.
+When that would leave less than a tenth of the computer's memory free, the next
+scene comes on as a still, and is decoded once the last one has been let go.
 In clear daylight a frame is copied to the screen as it is. In other light each
 pixel takes one table lookup, about 10 ms a frame on a Pi 4, so video keeps its
 24 to 30 frames a second in the rain at night. The tables come in fours, one per
