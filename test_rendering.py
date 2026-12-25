@@ -11,6 +11,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image
 
+import control
 import fastpixels
 import pixel_frame as pf
 from tty_scene import render_text
@@ -442,6 +443,8 @@ class WholeFrameTests(unittest.TestCase):
             Image.new("RGB", (64, 36), colour).save(self.folder/f"{name}.png")
         patch.object(pf, "SCENES", ()).start()
         patch("builtins.print").start()
+        for helper in ("ask_claude", "painter"):  # neither the real assistant nor the real painter works for a test
+            patch.object(control, helper, side_effect=AssertionError(f"a test called {helper}")).start()
         self.addCleanup(patch.stopall)
         self.now = 720.*1000 + 10
         self.frame = pf.Frame(pf.Pictures(self.folder), pf.Settings(), (64, 36), self.now)
@@ -458,6 +461,13 @@ class WholeFrameTests(unittest.TestCase):
                 drawn.append(image)
             time.sleep(.002)
         return drawn
+
+    def add_lantern(self):
+        """A moving scene of four frames that the frame knows but does not bring on by itself."""
+        shades = [Image.new("RGB", (64, 36), (shade, shade, shade)) for shade in (80, 120, 160, 200)]
+        shades[0].save(self.folder/"lantern.gif", save_all=True, append_images=shades[1:], duration=250, loop=0)
+        self.frame.pictures.scan(settled=True)
+        self.frame.programme.replace(self.frame.pictures.library, self.now)
 
     def other(self):
         return next(name for name in self.frame.pictures.library if name != self.frame.shown)
@@ -504,9 +514,7 @@ class WholeFrameTests(unittest.TestCase):
         self.assertIn(shades, (sorted(shades), sorted(shades)[::-1]))  # no jump back
 
     def test_a_scene_asked_for_comes_on_as_a_still_and_moves_once_its_loop_is_there(self):
-        shades = [Image.new("RGB", (64, 36), (shade, shade, shade)) for shade in (80, 120, 160, 200)]
-        shades[0].save(self.folder/"lantern.gif", save_all=True, append_images=shades[1:], duration=250, loop=0)
-        self.frame.pictures.scan()
+        self.add_lantern()
         go, decode = threading.Event(), pf.decode_loop
 
         def slow(*arguments, **options):
@@ -527,9 +535,7 @@ class WholeFrameTests(unittest.TestCase):
         self.assertGreater(len({int(image[0, 0]) for image in self.play(2)}), 3)
 
     def test_with_little_memory_a_scene_waits_as_a_still_until_the_last_one_has_gone(self):
-        shades = [Image.new("RGB", (64, 36), (shade, shade, shade)) for shade in (80, 120, 160, 200)]
-        shades[0].save(self.folder/"lantern.gif", save_all=True, append_images=shades[1:], duration=250, loop=0)
-        self.frame.pictures.scan()
+        self.add_lantern()
         last, seen = weakref.ref(self.frame.loop), []
 
         def memory(_kind):  # enough for the four frames and what is to stay free, but not beside the last loop
@@ -538,10 +544,13 @@ class WholeFrameTests(unittest.TestCase):
         self.frame.cache.spare = 1000
         with patch.object(pf, "memory", memory), patch.object(pf.LoopCache, "LOOK", .05):
             self.frame.control.say("show the lantern")
-            self.play(6)
+            self.play(.5)
             time.sleep(.2)
-            self.play(1)
+            self.play(1)  # the last scene is still fading out
+            time.sleep(.2)
+            self.play(.5)
             self.assertEqual((self.status.scene, len(self.frame.loop.frames)), ("lantern", 1))
+            self.assertFalse(any(seen))
             self.play(12)
             time.sleep(.2)
             self.play(8)
