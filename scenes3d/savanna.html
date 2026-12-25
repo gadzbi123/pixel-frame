@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>savanna</title>
+<style>html, body { margin: 0; background: #000 }</style>
+<script type="importmap">{"imports": {"three": "/three/build/three.module.js"}}</script>
+<script type="module">
+// A waterhole on the African plain at sunrise, with Kilimanjaro above the haze.
+import { THREE, width, height, random } from './stage.js';
+import { studio, waves, relief } from './kit.js';
+
+const camera = new THREE.PerspectiveCamera(42, width/height, .3, 60000);
+camera.position.set(0, 2.05, 0);
+camera.rotation.set(.045, 0, 0, 'YXZ');
+
+const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a)/(b - a))); return t*t*(3 - 2*t); };
+const way = (side, up) => [Math.sin(side)*Math.cos(up), Math.sin(up), -Math.cos(side)*Math.cos(up)];
+const V = (...v) => new THREE.Vector3(...v);
+
+const { world, shared, next, paint, add, solid, stones, standing, land, water, shoot } = await studio({
+  camera, sun: way(-.27, .150), scale: 4,
+  clouds: { height: 700, size: 150, cover: .57, drift: [130, 50], dark: .05, clear: [0, -20, 100] }, reach: 1500, disc: .007,
+  fill: [{ way: [-.27, .35, -1], color: [.36, .20, .10] }, { way: [.35, .55, 1], color: [.20, .22, .34] }],  // the bright side of the sky, and the blue one behind us
+  air: `
+const vec3 SUNLIGHT = vec3(1., .54, .235)*10.;
+const vec3 SHADE = vec3(.115, .135, .215);
+const float FAR = 5200.;
+float open(vec3 at) { return 1.; }
+vec3 sky(vec3 way) {
+  float up = max(way.y, 0.), toward = max(dot(way, sun), 0.);
+  float beside = smoothstep(1., .72, dot(normalize(way.xz), normalize(sun.xz)));
+  vec3 c = mix(mix(vec3(.86, .31, .10), vec3(.52, .30, .33), beside), mix(vec3(.52, .23, .19), vec3(.30, .27, .42), beside), smoothstep(0., .16, up));
+  c = mix(c, vec3(.075, .165, .39), smoothstep(.10, .34, up));
+  c = mix(c, vec3(.03, .085, .27), smoothstep(.30, .8, up));
+  return c + vec3(1., .36, .06)*(.42*pow(toward, 5.) + .8*pow(toward, 26.) + 1.7*pow(toward, 190.))*exp(-up*1.5);
+}
+#define underClouds(p) (length((p).xz + vec2(0., 20.)) < 55. ? 1. : underClouds(p))  // it is always clear round the water, so lit() need not look there
+` });
+
+const BEHIND = `
+// Broken clouds, lengths in kilometres. Two copies drift, half a loop apart; each fades out before it jumps back.
+const float BASE = 2.3, THICK = .55;
+float puff(vec3 p, float level) {
+  return textureLod(noise, p*vec3(.050, .16, .085), level).r*.62 + textureLod(noise, p*vec3(.21, .42, .30) + .3, level).g*.52;
+}
+float wisp(vec3 p) { return (textureLod(noise, p*vec3(.55, .9, .75), 0.).g - .45)*.50 + (textureLod(noise, p*vec3(1.3, 1.9, 1.6), 0.).a - .42)*.40; }
+float deck(vec3 p, float gap, bool fine) {
+  float a = fract(time), b = fract(time + .5), w = .5 - .5*cos(TURN*a), v = 1. - w, level = fine ? 0. : 1., same = sqrt(w*w + v*v);
+  vec3 drift = vec3(.20, .015, .08), q = p + drift*(a - .5), k = p + drift*(b - .5);
+  float n = (puff(q, level)*w + puff(k, level)*v - .54)/same + .54, h = (p.y - BASE)/THICK;
+  n -= .575 + gap + .22*h*h + .16*smoothstep(.30, 0., h);
+  if (fine && n > -.16) n += (wisp(q)*w + wisp(k)*v)/same*exp(-length(p)*.030);
+  return smoothstep(0., .13, n)*2.6;
+}
+vec3 behind(vec3 way, float dither) {
+  vec3 c = sky(way);
+  float toward = dot(way, sun);
+  c += mirrored ? vec3(1., .46, .13)*13.*smoothstep(.99955, .99990, toward) : vec3(1., .62, .26)*(15.*smoothstep(.99966, .99984, toward) + 1.8*pow(max(toward, 0.), 900.));
+  float beside = abs(atan(way.x, -way.z) - .036)*25000., hidden = 5100./(1. + pow(max(beside - 1050., 0.)/4700., 1.7)) - 960.;
+  if (way.y < max(.02, hidden/25000.) || mirrored && way.y > .27) return c;  // behind the mountain, or higher up than the water shows
+  // High ice clouds, combed by the wind.
+  vec2 far = way.xz/(way.y + .10);
+  float comb = textureLod(noise, vec3(far.x*.20 + far.y*.07, far.y*.55 - far.x*.10, .2 + .03*sin(TURN*time)), 0.).r*.8 + textureLod(noise, vec3(far.x*.7 + far.y*.3, far.y*2.1, .6 + .03*cos(TURN*time)), 0.).b*.3;
+  c = mix(c, vec3(.95, .42, .29)*(.8 + .9*pow(max(toward, 0.), 5.)), .5*smoothstep(.50, .84, comb)*smoothstep(.03, .16, way.y));
+  vec2 off = vec2(atan(way.x, -way.z) + .27, way.y - .15)/vec2(.22, .07);
+  float gap = .16*exp(-dot(off, off)) + .10*smoothstep(.22, .42, way.y);
+  float t = BASE/way.y, end = min((BASE + THICK)/way.y, 60.), stride = (end - t)/(mirrored ? 9. : 14.), through = 1., seen = 0., weight = 0.;
+  if (stride <= 0.) return c;
+  vec3 light = vec3(0.);
+  t += stride*fract(seed + .17*fract(dither - seed));  // the samples share the steps out between them, with just a little grain
+  for (int i = 0; i < 14 && through > .02 && t < end; i++, t += stride) {
+    vec3 p = way*t;
+    float thick = deck(p, gap, true);
+    if (thick < .01) continue;
+    float depth = deck(p + sun*.18, gap, false)*.32 + deck(p + sun*.7, gap, false)*.85;
+    float lit = .8*exp(-depth*2.3) + .2*exp(-depth*.4), h = clamp((p.y - BASE)/THICK, 0., 1.);
+    float phase = .125 + .10*pow(max(toward, 0.), 5.) + .55*pow(max(toward, 0.), 40.);
+    vec3 glow = vec3(1., .30, .095)*7.*lit*phase + mix(vec3(.150, .050, .095), vec3(.060, .058, .165), h)*.75;
+    float part = through*(1. - exp(-thick*stride*2.6));
+    light += part*glow; seen += part*t; weight += part; through -= part;
+  }
+  if (weight > 0.) light = mix(sky(way)*.9, light/weight, exp(-seen/weight/32.))*weight;
+  return light + c*through;
+}`;
+
+// Ground ------------------------------------------------------------------------
+
+const roll = relief(9, { octaves: 4 }), lumps = relief(15, { octaves: 5 }), crest = relief(4, { octaves: 8, ridges: .85, fade: .5 }), ribs = relief(6, { octaves: 4, ridges: .7, fade: .45 });
+// Metres from the edge of the water, below 0 in it. The far bank runs from close by on the right to far off on the left.
+const ashore = (x, z) => {
+  const sides = [(-z - 58 + 1.05*Math.max(-24, x))/1.42, z + 9.6 + .30*Math.max(0, -x - 1) - .04*x, x - 34, -x - 46];
+  return 2.2*Math.log(sides.reduce((sum, v) => sum + Math.exp(v/2.2), 0)) + 2.6*roll(x*.07, z*.07) + .7*roll(x*.31, z*.31);
+};
+const ground = (x, z) => {
+  const d = Math.hypot(x, z), s = d < 140 ? ashore(x, z) : 40;
+  if (s < 0) return -Math.min(1.2, .10*-s);
+  let y = .62*(1 - Math.exp(-s/6)) + .05*lumps(x*.45, z*.45)*Math.min(1, s/2);
+  if (d < 60) return y;
+  // The plain climbs a little all the way to the foothills, so that none of it hides behind another part.
+  y += .066*d*(1 - Math.pow(75/Math.max(75, d), .42)) + 6*roll(x*.0045, z*.0045)*smooth(90, 420, d);
+  if (d > 700) y += .020*d*lumps(x*.0006 + 3, z*.0006)*smooth(700, 4000, d) + .010*d*crest(x*.0011, z*.0011)*smooth(3000, 7000, d);
+  return y;
+};
+// Triangles between the points of a grid, or between every second one, in narrow strips: so the chip finds a point again that
+// it has just worked out for the neighbouring triangle.
+const strips = (rows, columns, step = 1) => {
+  const index = [];
+  for (let c = 0; c + step < columns; c += 9*step) for (let j = (rows - 1)%step + step; j < rows; j += step) for (let i = c + step; i < Math.min(columns, c + 9.5*step); i += step) {
+    const k = j*columns + i, b = k - step*columns;
+    index.push(k, k - step, b, k - step, b - step, b);
+  }
+  return index;
+};
+// What stands on our bank throws its shadows close by, and never shows in the water.
+const ours = meshes => {
+  for (const mesh of meshes) {
+    mesh.userData.parts = [0, 1];
+    mesh.onBeforeRender = () => mesh.geometry.setDrawRange(0, shared.mirrored.value ? 0 : Infinity);
+  }
+};
+
+// Dried mud: how far it is to the next crack between big plates and between small ones, and the plate's own number.
+{
+  const size = 1024, chance = random(3), data = new Uint8Array(size*size*4), bend = relief(5, { octaves: 3 });
+  const plates = cells => {
+    const point = Float32Array.from({ length: cells*cells*2 }, () => .12 + .76*chance()), own = Float32Array.from({ length: cells*cells }, chance);
+    return (x, y) => {
+      x = (x + 1)*cells; y = (y + 1)*cells;
+      const X = Math.floor(x), Y = Math.floor(y);
+      let one = 9, two = 9, which = 0;
+      for (let c = 0; c < 9; c++) {
+        const i = X + c%3 - 1, j = Y + (c/3 | 0) - 1, k = i%cells + cells*(j%cells), d = Math.hypot(i + point[2*k] - x, j + point[2*k + 1] - y);
+        if (d < one) { two = one; one = d; which = k; } else if (d < two) two = d;
+      }
+      return [Math.min(1, (two - one)*1.6), own[which]];
+    };
+  };
+  const big = plates(13), small = plates(31), round = (f, x, y) => { const a = 2*Math.PI*x, b = 2*Math.PI*y; return f(Math.cos(a)*3 + Math.sin(b)*3, Math.sin(a)*3 + Math.cos(b)*3); };
+  for (let j = 0, k = 0; j < size; j++) for (let i = 0; i < size; i++, k += 4) {
+    const x = i/size, y = j/size, a = x + .016*round(bend, x, y), b = y + .016*round(bend, y + .3, x), [far, own] = big(a, b), [near, mine] = small(a, b);
+    data.set([255*far, 255*near, 255*own, 255*mine], k);
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.minFilter = THREE.LinearMipmapLinearFilter;
+  texture.magFilter = THREE.LinearFilter;
+  texture.generateMipmaps = true;
+  texture.needsUpdate = true;
+  shared.mud = { value: texture };
+}
+
+land({ height: ground, from: 3.6, to: 13000, fan: 1.36, rows: 380, columns: 560, deep: .060, close: 13, reach: 60,
+  grain: `uniform sampler2D mud;
+  vec4 plates(vec3 at) { return textureLod(mud, at.xz/4.1, max(0., log2(blur_*250. + 1e-6))); }
+  float dried(vec3 at) { float n = .16*sin(at.x*1.1 + 1.7*sin(at.z*.8)) + .10*sin(at.z*2.3 - 1.4*sin(at.x*1.7)); return smoothstep(.06, .15, at.y + .10*n)*smoothstep(.62, .47, at.y + .55*n); }
+  float grain(vec3 at) {
+    vec4 fine = grit(at, 2.6); float dry = dried(at), soil = 0.;
+    if (dry < 1.) soil = (grit(at, .55).g*.42 + fine.a*.34 + smoothstep(.60, .78, grit(at, 1.15).a)*.45 - .10)*mix(.25, 1., smoothstep(.02, .22, at.y));  // smooth where it is wet
+    if (dry <= 0.) return DEEP*clamp(soil, 0., 1.);
+    vec4 m = plates(at); float wide = .05 + .22*fine.r*fine.r;  // some cracks gape, others only show
+    float plate = smoothstep(.01, wide, m.r)*(.60 + .22*m.b + .12*smoothstep(.5, .1, m.r))*mix(1., smoothstep(.0, .10, m.g), .55*step(.45, m.b));
+    return DEEP*clamp(mix(soil, plate + .22*(fine.b - .5), dry), 0., 1.);
+  }`,
+  tint: `vec3 tint(vec3 at, inout vec3 normal, float far) {
+    vec4 close = texture(noise, vec3(at.xz*.09, .7), -1.);
+    float grown = smoothstep(.45, .75, at.y + .5*(close.r - .5))*smoothstep(20., 60., far);
+    vec3 earth = vec3(0.), straw = vec3(0.);
+    if (grown < 1.) {
+      vec4 g = grit(at, .45); float dry = dried(at), wet = 1. - smoothstep(.0, .17, at.y + .10*(close.r - .5));
+      earth = mix(vec3(.30, .125, .060), vec3(.47, .235, .125), close.r)*(.65 + .6*g.r);
+      if (dry > 0. && far < 60.) { vec4 m = plates(at); earth = mix(earth, mix(vec3(.42, .230, .135), vec3(.68, .420, .255), m.b*.6 + .4*m.a)*(.72 + .5*g.r)*mix(.28, 1., smoothstep(.02, .13, m.r)), dry); }
+      earth *= 1. - .62*wet;
+      if (wet > 0. && far < 60.) {  // and there it shines
+        vec3 way = (at - eye)/far, seen = reflect(way, normalize(normal + vec3(0., 1.5, 0.)));
+        earth += wet*wet*(.02 + .8*pow(1. - max(-way.y, 0.), 6.))*sky(normalize(vec3(seen.x, max(seen.y, .02), seen.z)))*vec3(.75, 1., 1.2);
+      }
+      wrap_ = .07*dry;
+    }
+    if (grown > 0.) {
+      vec4 broad = grit(vec3(at.xz, 210.), .0014), middle = grit(vec3(at.xz, 45.), .011), wide = grit(vec3(at.xz*vec2(.56, 1.), 176.), .0034), dots = grit(vec3(at.xz, 9.), .017);
+      straw = mix(vec3(.36, .22, .070), vec3(.64, .42, .16), smoothstep(.25, .75, middle.r))*(.65 + .7*close.r);
+      straw *= 1. + 1.6*pow(max(dot(normalize(at - eye), sun), 0.), 5.);  // dry grass lets the light through
+      float bush = smoothstep(.40, .62, wide.r*.5 + dots.a*.75 + .25*(broad.r - .5));  // further on, thickets and dry river beds
+      straw = mix(straw*(.62 + .8*wide.g), vec3(.050, .055, .024), .85*bush*smoothstep(250., 1100., far));
+    }
+    wrap_ = mix(wrap_, .22, grown);  // grass stands upright, and so catches more of the low sun than bare ground
+    return mix(earth, straw, grown);
+  }` }).userData.parts = [2, 3];
+world.children[0].geometry.setIndex(strips(640, 900, 2));
+world.children[1].geometry.setIndex(strips(380, 560));
+ours([world.children[0]]);
+
+{ // Kilimanjaro, on a grid of its own
+  const [X, Z] = [900, -25000], W = 720, D = 260, CELL = 66, X0 = X - W*CELL/2, Z0 = Z - 2600;
+  const kibo = (x, z) => {
+    const dx = x - X, dz = z - Z, r = Math.hypot(dx, dz), a = Math.atan2(dx, dz);
+    const flank = smooth(900, 2600, r), gully = ribs(a*4.4 + .6*roll(r*.0003, a*2) + 40, r*.00013 + 9);
+    return 5100/(1 + Math.pow(Math.max(0, r - 1050)/4700, 1.7)) + flank*(380*gully*smooth(900, 4200, r) + 190*crest(x*.0004, z*.0004))*(1 - .55*smooth(6000, 15000, r))
+      + 700*Math.exp(-(((dx - 7200)/3400)**2) - (dz/4200)**2) + 60*roll(x*.0016, z*.0016) - 260;
+  };
+  const tall = new Float32Array(W*D), place = new Float32Array(W*D*3), up = new Float32Array(W*D*3), sunny = new Float32Array(W*D);
+  for (let j = 0, k = 0; j < D; j++) for (let i = 0; i < W; i++, k++) tall[k] = kibo(X0 + i*CELL, Z0 + j*CELL);
+  // Its sun stands further to the side than ours, or all of the mountain that we see would be in the shade.
+  const side = V(-.86, .30, .12).normalize();
+  for (let j = 0, k = 0; j < D; j++) for (let i = 0; i < W; i++, k++) {
+    const y = tall[k], l = Math.max(0, i - 1), r = Math.min(W - 1, i + 1), n = j ? k - W : k, f = j < D - 1 ? k + W : k;
+    place.set([X0 + i*CELL, y, Z0 + j*CELL], 3*k);
+    up.set(V(tall[k - i + l] - tall[k - i + r], 2*CELL, tall[n] - tall[f]).normalize().toArray(), 3*k);
+    let least = 1;
+    for (let s = 2; s < 110; s *= 1.12) {
+      const x = i + side.x*s, z = j + side.z*s;
+      if (x < 1 || z < 1 || z > D - 2) break;
+      least = Math.min(least, (y + side.y*s*CELL - tall[Math.floor(x) + W*Math.floor(z)])/(s*CELL*.05));
+    }
+    sunny[k] = Math.max(0, least);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(place, 3));
+  geometry.setAttribute('normal', new THREE.BufferAttribute(up, 3));
+  geometry.setAttribute('sunny', new THREE.BufferAttribute(sunny, 1));
+  geometry.setIndex(strips(D, W));
+  add(geometry, paint('in float sunny; out vec3 at, up; out float open_; void main() { at = position; up = normal; open_ = sunny; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }', `
+    in vec3 at, up; in float open_; out vec4 color;
+    void main() {
+      vec4 a = texture(noise, at*.00016), b = texture(noise, at*.0009, -1.), c = texture(noise, at*.004, -1.);
+      vec4 d = texture(noise, at*vec3(.0031, .0011, .0031), -1.5);
+      vec3 n = normalize(normalize(up) + (vec3(b.r, 0., b.b) - vec3(.5, 0., .5))*.6 + (vec3(d.r, 0., d.b) - vec3(.5, 0., .5))*.9 + (vec3(c.r, 0., c.b) - vec3(.5, 0., .5))*.5), way = at - eye; float far = length(way), steep = 1. - up.y;
+      vec3 rock = mix(vec3(.050, .052, .068), vec3(.155, .130, .135), b.r*.5 + d.g*.6);
+      rock = mix(vec3(.045, .055, .035), rock, smoothstep(1500., 2700., at.y + 900.*(b.r - .5)));
+      float snow = smoothstep(3250., 3600., at.y + 1100.*(a.b - .5) + 900.*(b.r - .5) + 700.*(d.r - .5) - 1500.*(steep - .22));
+      vec3 tint = mix(rock, vec3(.84, .85, .89), snow);
+      vec3 light = SUNLIGHT*.46*max(dot(n, vec3(${side.toArray().map(v => v.toFixed(4))})), 0.)*open_ + vec3(.21, .22, .34)*(1.3 + .7*n.y);
+      float thick = 1000./max(at.y, 1.)*(1. - exp(-max(at.y, 1.)/1000.));  // the haze lies low
+      vec3 air = mix(vec3(.29, .235, .36), sky(normalize(vec3(way.x, max(way.y*.5, .01*far), way.z)))*.8, .35 + .65*pow(max(dot(way, sun)/far, 0.), 10.));
+      color = vec4(mix(air, tint*light, exp(-far/8600.*thick)), 1.);
+    }`), { casts: false });
+}
+
+{
+  const pool = water({ waves: waves({ height: .008, from: 10, to: 60, wind: .9, spread: 2.4, count: 18 }), from: 4, to: 110, fan: 1.45, rows: 260, columns: 260,
+    deep: [.035, .026, .016], clear: [.03, .02, .01], gloss: .01 });  // no gloss: the mirror has the sun in it
+  pool.geometry.setIndex(strips(260, 260));
+  pool.material.defines = { THIN: '' };  // nothing here needs the distance field
+}
+
+{ // boulders at both ends of the picture, and pebbles along the shore
+  const list = [[-4.0, -6.9, .44], [-4.9, -7.9, .52], [-3.2, -7.6, .20], [4.6, -7.2, .45], [5.6, -8.4, .62], [4.1, -8.3, .20], [3.5, -7.5, .13], [-1.7, -9.0, .16], [1.60, -8.30, .31], [2.12, -8.02, .17], [1.22, -8.12, .10]];
+  for (let i = 0; i < 14; i++) {
+    const a = (next() - .5)*1.3, d = 5.2 + 7*next(), size = .022 + .085*next()**3;
+    list.push([Math.sin(a)*d, -Math.cos(a)*d, size]);
+  }
+  const first = world.children.length;
+  stones(list.map(([x, z, size]) => [x, ground(x, z) + size*.15 - .03, z, size]), { deep: .035, flat: .68,
+    grain: `float grain(vec3 at) {  // layers, split across, and worn
+    vec4 a = grit(at*vec3(.6, 1.9, .6), .46), b = grit(at, 2.3);
+    return DEEP*clamp(.45 + .35*smoothstep(.0, .022, abs(a.r - .52)) + .70*(b.g - .55) + .55*(b.b - .5), 0., 1.);
+  }`, tint: `vec3 tint(vec3 at, inout vec3 normal, float far) {
+    vec3 c = mix(vec3(.34, .165, .095), vec3(.62, .40, .25), grit(at, 1.7).r)*(.55 + .9*grit(at, 7.).b);
+    c = mix(c, vec3(.42, .40, .32), .6*smoothstep(.60, .74, grit(at, 2.3).a));  // lichen
+    return c*mix(.4, 1., smoothstep(.03, .14, at.y));
+  }` });
+  world.children.slice(first).forEach((mesh, i) => {
+    const [x, z, size] = list[i];
+    if (ashore(x, z) > .3) ours([mesh]);
+    Object.assign(mesh.userData, { parts: [0, 1], stands: size > .1 });
+    mesh.geometry.setIndex(strips(65, 97, size > .12 ? 1 : 2));
+  });
+}
+
+// Grass close by, in tufts: long arching blades, and stalks with loose ears ------------------
+
+const bent = `
+in vec4 root, bend; in float high; out vec3 at, normal_; out vec2 where; out float own;
+// bend: which way, how far, how wide, and a number of its own. h: how far up the blade. aside: across, along and out of it, in metres.
+void blade(float h, vec3 aside) {
+  own = bend.w;
+  float gust = sin(TURN*2.*time - root.x*.55 + root.z*.30) + .5*sin(TURN*3.*time - root.x*.9 - root.z*.4 + 1.) + .35*sin(TURN*(5. + floor(own*4.))*time + own*40.);
+  float b = max(bend.y*(1. + .10*gust), .05), a = b*h;
+  vec2 way = vec2(cos(bend.x), sin(bend.x));
+  vec3 along = vec3(way.x*sin(a), cos(a), way.y*sin(a)), across = vec3(-way.y, 0., way.x), out_ = cross(across, along);
+  at = root.xyz + vec3(way.x, 0., way.y)*root.w*(1. - cos(a))/b + vec3(0., root.w*sin(a)/b, 0.) + across*aside.x + along*aside.y + out_*aside.z;
+  at.xz += vec2(.9, .35)*root.w*h*h*(.055 + .030*gust);
+  normal_ = normalize(out_ + across*sign(aside.x)*.5);
+}`, blades = [], stalks = [];
+const tuft = (x, z, size, many) => {
+  const y = ground(x, z) - .02;
+  for (let i = 0; i < many; i++) {
+    const a = next()*6.283, r = size*.10*Math.sqrt(next());
+    blades.push([x + Math.cos(a)*r, y, z + Math.sin(a)*r, size*(.35 + .65*next()), a + (next() - .5)*1.2, .25 + 1.7*next()**1.4, .0022 + .0026*next(), next()]);
+  }
+  if (size > .5) for (let i = 0; i < many/20; i++) {
+    const a = next()*6.283, r = size*.07*Math.sqrt(next());
+    stalks.push([x + Math.cos(a)*r, y, z + Math.sin(a)*r, size*(1.1 + .55*next()), a + (next() - .5), .12 + .75*next()**1.5, 1, next()]);
+  }
+};
+for (let tries = 0; tries < 700; tries++) {
+  const a = (next() - .5)*1.34, d = 2.6*Math.pow(16/2.6, next()), x = Math.sin(a)*d, z = -Math.cos(a)*d, s = ashore(x, z), edge = smooth(.34, .60, Math.abs(a + .06*roll(x, z)));
+  if (s < .4 || next() > edge*.40 + .03*(d > 5) || Math.abs(roll(x*.6, z*.6)) > .5) continue;
+  const size = edge > .3 ? (.35 + .6*next())*(.6 + .4*edge) : .10 + .18*next();
+  tuft(x, z, size, Math.round(size*190));
+}
+for (let i = 0; i < 26; i++) {  // reeds at the edge of the water
+  const x = -6.5 + 13*next(), z = -9.2 - 2*next() + .3*Math.min(0, x + 1), s = ashore(x, z);
+  if (s > .05 && s < .8 && Math.abs(x - .4) > 1.4) tuft(x, z, .40 + .45*next(), 70);
+}
+tuft(2.4, -7.95, .52, 90);
+const plain = [];  // and all over the plain, wider the further they are, as there are fewer of them
+for (let tries = 0; plain.length < 58000 && tries < 300000; tries++) {
+  const a = (next() - .5)*1.36, d = 34*Math.pow(620/34, next()), x = Math.sin(a)*d, z = -Math.cos(a)*d;
+  if (ashore(x, z) < .8 || roll(x*.11, z*.11) + .5*roll(x*.025, z*.025) < -.32 + .3*next()) continue;
+  const y = ground(x, z) - .03, size = .45 + .5*next(), wide = .0052*Math.max(1, d*.075);
+  for (let i = 0; i < 4; i++) plain.push([x + (next() - .5)*d*.014, y, z + (next() - .5)*d*.03, size*(.5 + .6*next()), next()*6.283, .15 + 1.2*next()**1.5, wide*(.6 + .8*next()), next()]);
+}
+const instanced = (corner, index, list, material, more) => {
+  const geometry = new THREE.InstancedBufferGeometry(), points = new THREE.InterleavedBuffer(new Float32Array(corner), 4), both = new THREE.InstancedInterleavedBuffer(new Float32Array(list.flat()), 8);
+  geometry.setAttribute('position', new THREE.InterleavedBufferAttribute(points, 3, 0));
+  geometry.setAttribute('high', new THREE.InterleavedBufferAttribute(points, 1, 3));
+  geometry.setIndex(index);
+  geometry.setAttribute('root', new THREE.InterleavedBufferAttribute(both, 4, 0));
+  geometry.setAttribute('bend', new THREE.InterleavedBufferAttribute(both, 4, 4));
+  geometry.instanceCount = list.length;
+  return add(geometry, material, more);
+};
+{
+  const strip = steps => {
+    const corner = [], index = [];
+    for (let i = 0; i <= steps; i++) {
+      for (const side of [-1, 1]) corner.push(side*(1 - (i/steps)**2.2)*.5, 0, 0, i/steps);
+      if (i) index.push(2*i - 2, 2*i - 1, 2*i, 2*i - 1, 2*i + 1, 2*i);
+    }
+    return [corner, index];
+  };
+  const lit = `
+    vec3 n = normalize(normal_); if (dot(n, at - eye) > 0.) n = -n;
+    n = normalize(mix(n, vec3(0., 1., 0.), .75*dense)); wrap_ = .24*dense;  // far off, a blade stands for a tuft
+    float high = smoothstep(.0, .45, where.y);
+    color = vec4(lit(tint, n, at, mix(.4, 1., high))*mix(mix(.45, 1., high), 1., dense) + through(tint, n, at, mix(.85, .30, dense)*high), 1.);`;
+  const leaf = paint(`${bent}
+    void main() { where = vec2(position.x*2., high); blade(high, vec3(position.x*bend.z*2., 0., 0.)); gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }`, `
+    in vec3 at, normal_; in vec2 where; in float own; out vec4 color;
+    void main() {
+      vec3 tint = mix(mix(vec3(.34, .21, .065), vec3(.62, .43, .17), own), mix(vec3(.16, .15, .045), vec3(.50, .36, .12), smoothstep(0., .7, where.y)), step(.72, fract(own*13.)));
+      tint *= .8 + .35*abs(where.x); float dense = smoothstep(18., 45., length(at - eye));
+      tint = mix(tint, vec3(.52, .34, .12)*(.65 + .6*own), .75*dense);
+      ${lit}
+    }`, { thin: true });
+  ours([instanced(...strip(7), blades, leaf)]);
+  const far = instanced(...strip(2), plain, leaf, { casts: false });
+  far.onBeforeRender = () => { far.geometry.instanceCount = plain.length/(shared.mirrored.value ? 3 : 1); };
+  // An ear: spikelets on short hairs round the upper part of the stalk.
+  const ear = [], ends = [], chance = random(77), thick = .0011;
+  for (let i = 0; i <= 6; i++) { for (const side of [-1, 1]) ear.push(side*thick*(1.2 - .8*i/6), 0, 0, i/6); if (i) ends.push(2*i - 2, 2*i - 1, 2*i, 2*i - 1, 2*i + 1, 2*i); }
+  for (let i = 0; i < 40; i++) {
+    const h = .74 + .26*Math.pow(i/46, .9), a = i*2.4 + chance(), wide = (.024*Math.sin(Math.min(1, (1 - h)/.26 + .12)*Math.PI*.62) + .004)*(.6 + .7*chance()), long = .010 + .012*chance(), k = ear.length/4;
+    const c = Math.cos(a), s = Math.sin(a), fat = .0014 + .0008*chance();
+    ear.push(0, 0, 0, h, c*wide*.7 - s*fat, wide*.55, s*wide*.7 + c*fat, h, c*wide + s*fat, wide*.8, s*wide - c*fat, h, c*wide*1.15, wide*.8 + long, s*wide*1.15, h);
+    ends.push(k, k + 1, k + 2, k + 1, k + 3, k + 2);
+  }
+  ours([instanced(ear, ends, stalks, paint(`${bent}
+    void main() { where = vec2(length(position.xz)*30., high); blade(high, position); if (high > .7) normal_ = normalize(normal_ + vec3(sin(own*50. + high*90.), .4, cos(own*70. + high*70.))); gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }`, `
+    in vec3 at, normal_; in vec2 where; in float own; out vec4 color;
+    void main() {
+      vec3 tint = mix(vec3(.44, .30, .11), mix(vec3(.40, .20, .09), vec3(.62, .42, .20), own), smoothstep(.70, .78, where.y)); float dense = 0.;
+      ${lit}
+    }`, { thin: true }))]);
+}
+
+// Umbrella thorns ------------------------------------------------------------------
+
+// Tubes along paths of [x, y, z, radius], in one mesh.
+const tubes = (paths, sides) => {
+  const at = [], normal = [], index = [], side = V(1, 0, 0), ahead = V(), up = V();
+  for (const path of paths) {
+    const start = at.length/3;
+    side.set(1, 0, .01);
+    path.forEach((p, i) => {
+      const a = path[Math.max(0, i - 1)], b = path[Math.min(path.length - 1, i + 1)];
+      ahead.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize();
+      side.addScaledVector(ahead, -side.dot(ahead)).normalize();
+      up.crossVectors(ahead, side);
+      for (let k = 0; k < sides; k++) {
+        const s = Math.sin(k/sides*2*Math.PI), c = Math.cos(k/sides*2*Math.PI), n = [side.x*c + up.x*s, side.y*c + up.y*s, side.z*c + up.z*s];
+        at.push(p[0] + n[0]*p[3], p[1] + n[1]*p[3], p[2] + n[2]*p[3]); normal.push(...n);
+        if (i) { const c0 = start + i*sides + k, c1 = start + i*sides + (k + 1)%sides; index.push(c0, c0 - sides, c1, c1, c0 - sides, c1 - sides); }
+      }
+    });
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normal, 3));
+  geometry.setIndex(index);
+  return geometry;
+};
+
+let leafRoot = [], leafOut = [];
+const foliage = paint(`
+  in vec4 root, out_; out vec3 at, normal_; out float own;
+  void main() {
+    own = out_.w; float a = own*40.;
+    vec3 side = vec3(cos(a), sin(a*1.7)*.4, sin(a)), up = normalize(cross(side, out_.xyz + .01));
+    vec3 p = root.xyz + (side*position.x + up*position.y)*root.w;
+    p.xz += vec2(.045, .02)*(sin(TURN*2.*time - root.x*.12) + .3*sin(TURN*(5.*time + own)));
+    at = p; normal_ = out_.xyz;
+    gl_Position = projectionMatrix*viewMatrix*vec4(p, 1.);
+  }`, `
+  in vec3 at, normal_; in float own; out vec4 color;
+  void main() {
+    vec3 n = normalize(normal_), t = mix(vec3(.055, .070, .020), vec3(.175, .165, .046), own), c = lit(t, n, at, 1.);
+    color = vec4(c + through(t, n, at, 2.2*mix(.12, 1., exp(-length(at - eye)/220.))), 1.);
+  }`, { thin: true });
+const leafed = parts => {  // makes a mesh of the leaves so far
+  const geometry = new THREE.InstancedBufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute([-.30, -.5, 0, .30, -.35, 0, .05, .6, 0], 3));
+  geometry.setAttribute('root', new THREE.InstancedBufferAttribute(new Float32Array(leafRoot), 4));
+  geometry.setAttribute('out_', new THREE.InstancedBufferAttribute(new Float32Array(leafOut), 4));
+  geometry.instanceCount = leafRoot.length/4;
+  add(geometry, foliage, { parts });
+  leafRoot = []; leafOut = [];
+};
+// A trunk that forks low into limbs, which part again and again on their way to a wide, thin crown of flat pads.
+const acacia = ([x, z, tall, wide], { tips: many = 420, pads = 17, leaves = 175, leaf = .135, fork = .24, seed = 1, lean = 0, uneven = .10 } = {}) => {
+  const chance = random(seed), base = V(x, ground(x, z) - .1, z), tips = [], paths = [], thin = many < 150;
+  for (let i = 0; i < pads; i++) {
+    const a = i*2.39996 + .7*chance(), r = wide*Math.sqrt((i + .4)/pads)*(.72 + .2*chance()), size = wide*(.20 + .13*chance());
+    const y = tall*(.955 - .15*(r/wide)**2 - uneven*chance()*chance());
+    for (let k = 0; k < many/pads; k++) {
+      const b = chance()*6.283, q = Math.sqrt(chance());
+      tips.push(V(Math.cos(a)*r + Math.cos(b)*q*size*1.1, y + size*.16*(1 - q*q) + .025*tall*(chance() - .5), Math.sin(a)*r + Math.sin(b)*q*size));
+    }
+  }
+  const radius = n => .036*tall*Math.pow(n/many, .47);
+  const path = (from, m0, to, m1, r0, r1, flare = 0) => {
+    const long = from.distanceTo(to), steps = thin ? 3 : Math.min(9, Math.max(3, Math.ceil(long/.32))), out = [], w = [chance()*6, chance()*6];
+    for (let i = 0; i <= steps; i++) {
+      const t = i/steps, a = 2*t**3 - 3*t*t + 1, b = t**3 - 2*t*t + t, c = 3*t*t - 2*t**3, d = t**3 - t*t, bend = Math.sin(t*Math.PI)*long*.045;
+      const p = from.clone().multiplyScalar(a).addScaledVector(m0, b*long).addScaledVector(to, c).addScaledVector(m1, d*long);
+      out.push([p.x + base.x + bend*Math.sin(w[0] + t*5), p.y + base.y + bend*.5*Math.sin(w[1] + t*4), p.z + base.z + bend*Math.cos(w[1] + t*5), (r0 + (r1 - r0)*t)*(1 + flare*Math.exp(-t*6))]);
+    }
+    paths.push(out);
+  };
+  const middle = list => list.reduce((sum, p) => sum.add(p), V()).divideScalar(list.length);
+  const split = (list, count) => {
+    let seeds = [...Array(count).keys()].map(i => list[Math.floor((i + .5)*list.length/count)].clone()), groups;
+    for (let round = 0; round < 5; round++) {
+      groups = seeds.map(() => []);
+      for (const p of list) {
+        let best = 0, least = 1e9;
+        seeds.forEach((s, i) => { const d = (p.x - s.x)**2 + (p.z - s.z)**2 + 2*(p.y - s.y)**2; if (d < least) { least = d; best = i; } });
+        groups[best].push(p);
+      }
+      seeds = groups.map((g, i) => g.length ? middle(g) : seeds[i]);
+    }
+    return groups.filter(g => g.length);
+  };
+  const grow = (from, heading, list, before, depth) => {
+    const n = list.length, target = middle(list), long = from.distanceTo(target), straight = target.clone().sub(from).normalize();
+    if (n === 1) return path(from, heading, list[0], straight, Math.min(before, radius(1)*1.6), radius(1)*.5);
+    const to = from.clone().lerp(target, depth ? .34 + .22*chance() : .36), way = heading.clone().multiplyScalar(.35).add(straight).normalize();
+    to.y += long*(depth < 2 ? .07 : .02); to.x += (chance() - .5)*.10*long; to.z += (chance() - .5)*.10*long;
+    const r = Math.min(before, radius(n));
+    path(from, heading, to, way, r, r*.86);
+    for (const group of split(list, n > 8 && chance() < .35 ? 3 : 2)) grow(to.clone().addScaledVector(way, -r*.7), way, group, r*.86, depth + 1);
+  };
+  const top = V(lean*tall*fork, tall*fork, .3*lean*tall*fork), upwards = V(lean*.8, 1, 0).normalize();
+  path(V(), V(0, 1, 0), top, upwards, radius(many), radius(many)*.80, .55);
+  const under = top.clone().multiplyScalar(.80);  // where the limbs begin, inside the trunk
+  for (const group of split(tips, thin ? 3 : 4)) {
+    const out = middle(group).setY(0).normalize().multiplyScalar(radius(many)*.28);
+    grow(under.clone().add(out), upwards, group, radius(many)*.70, 0);
+  }
+  for (const tip of tips) for (let i = 0; i < leaves; i++) {
+    const a = chance()*6.283, q = wide*(.052 + (thin ? .03 : 0))*Math.sqrt(chance()), h = (chance() - .40)*.040*tall*(1.2 - q/(wide*.09)), at = [base.x + tip.x + Math.cos(a)*q, base.y + tip.y + h, base.z + tip.z + Math.sin(a)*q];
+    const n = V(tip.x/wide*.9 + Math.cos(a)*.5 + .5*(chance() - .5), .55 + h*32/tall + .5*(chance() - .5), tip.z/wide*.9 + Math.sin(a)*.5 + .5*(chance() - .5)).normalize();
+    leafRoot.push(...at, leaf*(.7 + .6*chance())); leafOut.push(n.x, n.y, n.z, chance());
+    if (i % 12 === 0) standing.push(at);
+  }
+  return paths;
+};
+for (let i = 0; i < 260; i++) {  // thorn bushes, low and round
+  const d = 78*Math.pow(1500/78, next()), a = (next() - .5)*1.36, x = Math.sin(a)*d, z = -Math.cos(a)*d, size = .5 + 1.1*next()**2, y = ground(x, z);
+  if (ashore(x, z) < 3) continue;
+  for (let k = 0; k < 110; k++) {
+    const u = next(), b = next()*6.283, s = Math.sqrt(1 - u*u), q = size*(.6 + .4*Math.sqrt(next()))*(.85 + .3*Math.sin(b*3 + i)), at = [x + Math.cos(b)*s*q*1.3, y + u*q*.9, z + Math.sin(b)*s*q];
+    leafRoot.push(...at, .12 + .0019*d); leafOut.push(s*Math.cos(b), u + .2, s*Math.sin(b), next()*.7);
+    if (k % 12 === 0) standing.push(at);
+  }
+}
+for (let i = 0; i < 3600; i++) {  // and from further away, only the crowns of trees
+  const d = 900*Math.pow(9000/900, next()), a = (next() - .5)*1.36, x = Math.sin(a)*d, z = -Math.cos(a)*d, wide = 5 + 5*next(), y = ground(x, z) + 4 + 3*next();
+  if (roll(x*.0021, z*.0021) < .20 - .5*next()) continue;
+  for (let k = 0; k < 9; k++) {
+    const b = next()*6.283, q = wide*Math.sqrt(next());
+    leafRoot.push(x + Math.cos(b)*q, y + 1.5*(1 - q/wide), z + Math.sin(b)*q, 2 + .0007*d); leafOut.push(Math.cos(b)*.6, .8, Math.sin(b)*.6, next()*.6);
+  }
+}
+leafed([2, 3]);
+const bark = { grain: 'float grain(vec3 at) { vec4 n = textureLod(noise, at*vec3(1.7, .35, 1.7), 0.); return DEEP*clamp(smoothstep(.25, .62, n.g)*.8 + (n.b - .5)*.6, 0., 1.); }', deep: .035, rough: .5 };
+const GREAT = [16.6, -42.5, 10.6, 9.4];
+solid(tubes(acacia([-4.85, -12.9, 3.0, 1.7], { seed: 23, tips: 64, pads: 13, leaves: 0, fork: .34, lean: .25, uneven: .85 }), 8), [.30, .235, .185], { ...bark, deep: .012 });  // a dead one in the shallows
+solid(tubes(acacia(GREAT, { seed: 3, lean: -.25 }), 9), [.115, .085, .062], bark).userData.parts = [1, 2];
+leafed([1, 2]);
+solid(tubes([...acacia([-51, -88, 8.6, 8.2], { tips: 200, leaves: 60, leaf: .24, seed: 8, lean: .2 }), ...acacia([-24, -128, 8.2, 7.8], { tips: 170, leaves: 60, leaf: .28, seed: 11, lean: -.2 }),
+  ...acacia([31, -118, 9, 8], { tips: 170, leaves: 60, leaf: .28, seed: 5, lean: .1 })], 6), [.115, .085, .062], bark).userData.parts = [2, 3];
+{
+  const paths = [];
+  for (let i = 0; i < 70; i++) {
+    const d = 170*Math.pow(2600/170, next()**.8), a = (next() - .5)*1.35, x = Math.sin(a)*d, z = -Math.cos(a)*d, tall = 5.5 + 4.5*next();
+    paths.push(...acacia([x, z, tall, tall*(.75 + .35*next())], { tips: 60, pads: 9, leaves: d < 500 ? 30 : 14, leaf: d < 500 ? .6 : 1, seed: 100 + i, lean: .5*(next() - .5) }));
+  }
+  Object.assign(solid(tubes(paths, 4), [.10, .078, .06]).userData, { parts: [2, 3], stands: false });  // their crowns are in the distance field already
+}
+leafed([2, 3]);
+
+// Elephants, from the side, in heights of the shoulder: [forwards, up, to the side, radius] along each part.
+const BODY = [[-.625, .75, .03], [-.61, .75, .11], [-.565, .74, .185], [-.47, .715, .246], [-.32, .676, .272], [-.14, .655, .282], [.04, .662, .282], [.19, .690, .276], [.31, .722, .256], [.41, .752, .218],
+                [.49, .785, .178], [.56, .822, .168], [.64, .842, .165], [.72, .822, .160], [.80, .768, .138], [.865, .700, .106]].map(([x, y, r]) => [x, y, 0, r]);
+const FORE = [[.30, .62, .10, .14], [.305, .48, .125, .108], [.315, .33, .13, .083], [.310, .18, .13, .073], [.300, .07, .13, .084], [.300, 0, .13, .088]];
+const HIND = [[-.42, .66, .09, .19], [-.40, .50, .12, .150], [-.365, .36, .13, .104], [-.415, .20, .13, .075], [-.435, .07, .13, .084], [-.430, 0, .13, .086]];
+const HANGING = [[.84, .73, 0, .108], [.90, .63, 0, .086], [.938, .51, 0, .070], [.952, .38, 0, .058], [.950, .26, 0, .049], [.935, .15, 0, .042], [.905, .07, 0, .036], [.862, .045, 0, .030]];
+const DRINKING = [[.84, .73, 0, .108], [.91, .64, 0, .086], [.965, .52, 0, .071], [1.00, .38, 0, .059], [1.03, .23, 0, .050], [1.055, .08, 0, .043], [1.075, -.07, 0, .036], [1.08, -.16, 0, .03]];
+const EAR = [[.595, .975], [.50, 1.015], [.395, 1.00], [.300, .945], [.245, .855], [.240, .755], [.285, .655], [.345, .570], [.405, .490], [.455, .470], [.500, .530], [.545, .640], [.580, .700]];
+const elephant = ([x, z, tall, facing], { trunk = HANGING, stride = .05, flare = .5, tusks = .30, phase = 0 } = {}) => {
+  const at = [], normal = [], kind = [], index = [], c = Math.cos(facing), s = Math.sin(facing), y0 = ground(x, z);
+  const place = (geometry, own) => {  // own: how much of an ear a point is, how freely it hangs, and whether it is ivory
+    const p = geometry.attributes.position, n = geometry.attributes.normal, first = at.length/3;
+    for (let i = 0; i < p.count; i++) {
+      const [px, py, pz] = [p.getX(i)*tall, p.getY(i)*tall, p.getZ(i)*tall];
+      at.push(x + px*c + pz*s, y0 + py, z - px*s + pz*c); normal.push(n.getX(i)*c + n.getZ(i)*s, n.getY(i), -n.getX(i)*s + n.getZ(i)*c);
+      kind.push(...own(p.getX(i), p.getY(i), i));
+    }
+    for (const i of geometry.index.array) index.push(first + i);
+  };
+  const round = path => new THREE.CatmullRomCurve3(path.map(p => V(p[0], p[1], p[2]))).getPoints(path.length*3).map((p, i, all) => {
+    const t = i/(all.length - 1)*(path.length - 1), k = Math.min(path.length - 2, Math.floor(t));
+    return [p.x, p.y, p.z, path[k][3] + (path[k + 1][3] - path[k][3])*smooth(0, 1, t - k)];
+  });
+  place(tubes([round(BODY)], 20).scale(1, 1, .92), () => [0, 0, 0]);
+  place(tubes([round(trunk)], 12), (px, py) => [0, smooth(.62, .05, py), 0]);
+  for (const side of [-1, 1]) {
+    const legs = [FORE, HIND].map((leg, i) => leg.map(([a, b, w, r]) => [a + (i ? -side : side)*stride*(1 - b/.62), b, w*side, r]));
+    place(tubes(legs.map(round), 12), () => [0, 0, 0]);
+    if (tusks) place(tubes([round([[.79, .70, .085*side, .024], [.85, .60, .105*side, .024], [.85 + tusks*.45, .545, .12*side, .018], [.85 + tusks, .585, .11*side, .006]])], 8), () => [0, 0, 1]);
+    const sheet = new THREE.PlaneGeometry(1, 1, EAR.length - 1, 6), p = sheet.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const u = i % EAR.length, v = Math.floor(i/EAR.length)/6, [ex, ey] = EAR[u], hx = .60 + .01*u/12, hy = .965 - .25*u/12, px = hx + (ex - hx)*v, wave = .018*Math.sin(u*1.3)*v;
+      p.setXYZ(i, px + flare*.10*v, hy + (ey - hy)*v, side*(.135 + (.60 - px)*flare + .05*Math.sin(v*2.4) + wave));
+    }
+    sheet.computeVertexNormals();
+    place(sheet, (px, py, i) => [.3 + .7*Math.floor(i/EAR.length)/6, 0, 0]);
+  }
+  place(tubes([round([[-.60, .86, 0, .035], [-.655, .74, 0, .020], [-.665, .60, 0, .014], [-.655, .46, 0, .011], [-.645, .40, 0, .018], [-.64, .33, 0, .006]])], 6), (px, py) => [0, smooth(.86, .35, py), 0]);
+  const geometry = new THREE.BufferGeometry();
+  for (const [name, list] of [['position', at], ['normal', normal], ['kind', kind]]) geometry.setAttribute(name, new THREE.Float32BufferAttribute(list, 3));
+  geometry.setIndex(index);
+  add(geometry, paint(`in vec3 kind; out vec3 at, normal_, own; uniform vec2 ahead; uniform float phase, tall;
+    void main() {
+      at = position; normal_ = normal; own = kind;
+      at.xz += tall*(vec2(-ahead.y, ahead.x)*kind.y*.05*sin(TURN*(time + phase)) + ahead*(kind.x - .3)*step(.3, kind.x)*.075*sin(TURN*(2.*time + phase)));
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `in vec3 at, normal_, own; out vec4 color;
+    void main() {
+      vec4 a = texture(noise, at*.9), b = texture(noise, at*vec3(3.1, 5., 3.1));
+      vec3 n = normalize(normal_ + (vec3(b.r, b.b, b.a) - .5)*.5), c = mix(vec3(.105, .078, .064), vec3(.215, .150, .110), a.r)*(.7 + .6*b.g);
+      c = mix(c, vec3(.55, .47, .36), own.z);
+      color = vec4(lit(c, n, at, 1.) + through(c*2., n, at, .8*step(.3, own.x)), 1.);
+    }`, { uniforms: { ahead: { value: new THREE.Vector2(c, -s) }, phase: { value: phase }, tall: { value: tall } } }), { stands: true });
+};
+elephant([-1.6, -60.6, 3.1, Math.PI + .5], { trunk: DRINKING, stride: .07, flare: .75, tusks: .34, phase: .1 });
+elephant([3.0, -58.2, 1.45, Math.PI + .25], { stride: .08, flare: .6, tusks: 0, phase: .45 });
+elephant([8.0, -56.0, 2.8, Math.PI + .75], { stride: .04, flare: .85, tusks: .26, phase: .7 });
+
+// Upright veils, the furthest first: a belt of cloud before the mountain, and dawn mist that lies in the plain.
+// [distance, height of its middle, half its height, how large its lumps are, metres that it drifts, how dense it is]
+[[14200, 1030, 390, 1000, 420, .92], [230, 9, 7, 32, 12, .55], [115, 3, 4, 18, 7, .50]].forEach(([d, y, tall, size, drift, dense], i) => add(new THREE.PlaneGeometry(2.6*d, tall*2).translate(0, y, -d), paint(
+  'out vec3 at; out vec2 uv1; void main() { at = position; uv1 = uv; gl_Position = projectionMatrix*viewMatrix*vec4(position, 1.); }', `
+  in vec3 at; in vec2 uv1; out vec4 color; uniform float n, size, drift, dense;
+  float heap(vec2 p, float a) { p.x -= drift/size*(a - .5); return texture(noise, vec3(p*vec2(.16, .6), n + .05)).r*.75 + texture(noise, vec3(p*vec2(.8, 2.1), n + .08)).g*.42 + texture(noise, vec3(p*vec2(2.6, 5.5), n + .02)).a*.16; }
+  void main() {
+    float a = fract(time), b = fract(time + .5), w = .5 - .5*cos(TURN*a), v = 1. - w, same = sqrt(w*w + v*v);
+    vec2 p = at.xy/size, q = p + vec2(-.18, .07);  // and a step towards the light
+    float here = (heap(p, a)*w + heap(p, b)*v - .50)/same, left = here;
+    if (size > 500.) left = (heap(q, a)*w + heap(q, b)*v - .50)/same;  // mist has no lit side
+    float thick = smoothstep(.02, .22, here - .55*pow(abs(uv1.y*2. - 1.), 2.)), lit_ = clamp(.42 + (here - left)*3.2 + .25*(uv1.y - .5), 0., 1.);
+    vec3 around = sky(normalize(at - eye)), c = mix(around*vec3(.60, .66, .92), vec3(1.25, .60, .36), lit_*lit_);
+    color = vec4(mix(around*.9, c, .8), thick*dense);
+  }`, { transparent: true, depthWrite: false, uniforms: { n: { value: i*.1 }, size: { value: size }, drift: { value: drift }, dense: { value: dense } } })).renderOrder = 1 + i);
+
+shoot({ behind: BEHIND, exposure: 1, glow: .16 });
+</script>

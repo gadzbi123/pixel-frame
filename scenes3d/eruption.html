@@ -1,0 +1,564 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>eruption</title>
+<style>html, body { margin: 0; background: #000 }</style>
+<script type="importmap">{"imports": {"three": "/three/build/three.module.js"}}</script>
+<script type="module">
+// A volcano by the sea erupts at dusk: a lava fountain under a tower of ash, and streams that run into the water.
+import { THREE, width, height, random } from './stage.js';
+import { studio, waves, relief } from './kit.js';
+
+const camera = new THREE.PerspectiveCamera(46, width/height, .3, 40000), SPAN = Math.tan(camera.fov*Math.PI/360);
+camera.position.set(0, 2.5, 0);
+camera.rotation.set(.073, 0, 0, 'YXZ');
+
+const smooth = (a, b, v) => { const t = Math.min(1, Math.max(0, (v - a)/(b - a))); return t*t*(3 - 2*t); };
+const bump = (v, at, wide) => Math.exp(-(((v - at)/wide)**2));
+const vec3 = v => `vec3(${v.map(n => n.toFixed(4)).join(',')})`;
+
+// The volcano's shape ----------------------------------------------------------------
+
+const PEAK = [-285, -2030], RIM = 78, STEP = 4;
+const cone = r => 300*Math.exp(-r/330) + 260*Math.max(0, 1 - r/1180)**1.15 - 32;
+
+// Streams of lava, as points every few metres further from the crater. angle: 0 is to the right, a quarter turn is towards the camera.
+const wander = relief(12, { octaves: 3 }), streams = [];
+const stream = (first, last, angle, wide, hot) => {
+  const line = [];
+  for (let r = first, along = 0; r <= last; r += STEP) {
+    const t = (r - first)/(last - first), a = angle(r, t), x = PEAK[0] + r*Math.cos(a), z = PEAK[1] + r*Math.sin(a), before = line.at(-1);
+    if (before) along += Math.hypot(x - before.x, z - before.z);
+    line.push({ x, z, along, wide: wide(t), hot: hot(t) });
+  }
+  streams.push({ first, line });
+  return line.at(-1);
+};
+const main = r => .58 + .57*smooth(100, 1050, r) + .13*wander(r*.0060, 1)*smooth(90, 260, r);
+const ENTRY = stream(30, 1130, main, t => 13 + 7*Math.sin(t*9)*t + 6*t, t => 1 - .35*t);
+stream(60, 720, (r, t) => 1.26 + .16*t + .06*wander(r*.0085, 9)*smooth(0, .3, t), t => 7 - 3*t, t => .98 - .35*t);
+const SECOND = stream(760, 1160, (r, t) => main(r) - .24*smooth(0, .8, t) + .05*wander(r*.01, 4)*t, t => 5 + 4*t, t => .75 - .15*t);
+stream(60, 460, (r, t) => 1.72 + .30*t + .13*wander(r*.0085, 5)*smooth(0, .3, t), t => 9 - 6*t**2, t => .97 - .35*t);
+
+// What the nearest stream is to a place: [metres beside it, metres along it, half its width, how hot it is].
+const nearest = (x, z, r) => {
+  let least = 1e9, one = null, from = null;
+  for (const { first, line } of streams) {
+    const i = Math.round((r - first)/STEP);
+    for (let k = Math.max(1, i - 14); k < Math.min(line.length - 1, i + 14); k++) {
+      const d = Math.hypot(x - line[k].x, z - line[k].z) - line[k].wide;
+      if (d < least) { least = d; one = line[k]; from = [line[k - 1], line[k + 1]]; }
+    }
+  }
+  if (!one) return [1e4, 0, 1, 0];
+  const tx = from[1].x - from[0].x, tz = from[1].z - from[0].z, long = Math.hypot(tx, tz), dx = x - one.x, dz = z - one.z, past = (dx*tx + dz*tz)/long;
+  const side = (dx*tz - dz*tx)/long, over = Math.max(0, Math.abs(past) - STEP*2);  // before the start of a stream, or past its end
+  return [Math.hypot(side, over)*Math.sign(side || 1), one.along + past, one.wide, one.hot];
+};
+const ridged = relief(4, { octaves: 7, ridges: .8 }), lumps = relief(9, { octaves: 6 });
+const slope = (x, z, near) => {
+  const dx = x - PEAK[0], dz = z - PEAK[1], r = Math.hypot(dx, dz) + 1e-3, c = dx/r, s = dz/r, u = Math.abs(near[0]), v = u/near[2];
+  const wild = 1 - .92*Math.exp(-((u/105)**2)), notch = Math.exp(-(((Math.atan2(dz, dx) - main(90))/.32)**2));
+  let y = cone(Math.max(r, RIM));
+  y += wild*34*smooth(110, 420, r)*smooth(1350, 800, r)*ridged(c*(3.4 + r*.0016), s*(3.4 + r*.0016));  // gullies
+  y += wild*(5*lumps(x*.011, z*.011) + 20*smooth(600, 1050, r)*lumps(x*.0034, z*.0034));
+  y += 95*Math.exp(-(((x + 800)/250)**2) - ((z + 1850)/280)**2);  // the remains of an older crater
+  y += 13*lumps(c*1.7, s*1.7 + 3)*smooth(30, RIM, r)*smooth(170, 85, r) - 40*notch*smooth(190, 70, r);
+  if (r < RIM) y -= 52*(1 - (r/RIM)**2);
+  y += 10*smooth(-2, 9, y);                                       // the sea has cut a low cliff
+  return y - 5*Math.exp(-((v*.9)**4)) + 4*bump(v, 1.45, .4);     // a stream builds its own banks
+};
+
+// Light and air ------------------------------------------------------------------------
+
+// A lamp counts, with a long walk through the distance field, until it is weaker than a fixed strength. So all light here
+// is a small part of what one would write, and the exposure makes up for it: each lamp then keeps to its own surroundings.
+const DIM = 1/10;
+const VENT = [PEAK[0], 410, PEAK[1]], MOLTEN = [1, .30, .06];
+const lava = (at, power, size) => ({ at, size, color: MOLTEN.map(v => v*power*DIM) });
+const halfway = streams[0].line[80], lower = streams[0].line[190];
+const { world, shared, next, standing, paint, add, solid, stones, land, water, shoot } = await studio({
+  camera, scale: 3, sun: [.73, .33, -.60],  // the last of the day: low, just outside the picture on the right
+  clouds: { height: 1500, size: 700, cover: .46, drift: [260, 90], dark: .22, clear: [0, -20, 130] }, reach: 3000, disc: .012,
+  grid: [36, 260, 3400],
+  lamps: [
+    lava([-8, 14.5, -57], 5.3e3, 30),  // the fountain, as it lights this side of the bay
+    lava([VENT[0] + 10, VENT[1] + 120, VENT[2] + 30], 4e3, 30),
+    lava([halfway.x + 10, cone(350) + 25, halfway.z + 20], 900, 10), lava([lower.x + 8, cone(790) + 22, lower.z + 18], 900, 10),
+    lava([ENTRY.x, 20, ENTRY.z + 18], 1.5e3, 10),
+  ],
+  fill: [{ way: [-.12, .6, -.8], color: [.055, .014, .008].map(v => v*DIM) },  // the red belly of the ash cloud
+         { way: [-.6, .45, .8], color: [.11, .13, .20].map(v => v*DIM) }],     // the clear sky behind us
+  air: `
+const float DIM = ${DIM};
+const vec3 SUNLIGHT = vec3(1., .50, .28)*9.*DIM;
+const vec3 SHADE = vec3(.085, .118, .195)*DIM;
+const float FAR = 7500.;
+float open(vec3 at) { return 1.; }
+vec3 sky(vec3 way) {
+  float up = max(way.y, 0.), right = max(.5 + .5*dot(normalize(way.xz), normalize(sun.xz)), 0.);
+  vec3 c = mix(vec3(.13, .13, .20), vec3(1.15, .43, .17), pow(right, 4.));
+  c = mix(c, mix(vec3(.075, .11, .22), vec3(.30, .20, .26), pow(right, 4.)), smoothstep(0., .20, up));
+  return mix(c, vec3(.022, .045, .115), smoothstep(.10, .62, up))*DIM;
+}
+vec3 molten(float h) { return vec3(1., .10 + .34*h*h, .010 + .09*h*h*h)*exp2(6.5*h - 3.6)*DIM; }  // 0: dull red, 1: yellow
+// Two flashes of lightning in a loop, each a stroke and its echoes.
+float strike(float since) { return since < 0. ? 0. : exp(-since*14.) + .75*step(.14, since)*exp(-(since - .14)*11.) + .4*step(.33, since)*exp(-(since - .33)*9.); }
+float flash(int i) { return strike((fract(time - (i == 0 ? .498 : .205) + .5) - .5)*12.); }`,
+});
+
+// Ash ------------------------------------------------------------------------------------
+
+const BOLTS = [[1.0, 3.1, .9], [-.6, 1.9, .6]];  // where lightning strikes, in hundreds of metres from the vent
+const ASH = `
+// Lengths are hundreds of metres, from the vent. The ash rises by whole repeats of the noise.
+const vec3 VENT = ${vec3(VENT)};
+const vec3 BOLT[2] = vec3[](${BOLTS.map(vec3).join(',')});
+vec2 axis(float y) { return vec2(.04*y + .030*y*y + .18*sin(y*1.1), .15*cos(y*.8)); }
+float girth(float y) { return .52 + .37*y + 2.0*smoothstep(2.2, 6.5, y); }
+float ash(vec3 p, bool fine) {
+  vec2 q = p.xz - axis(p.y); float r = length(q), R = girth(p.y);
+  if (r > R*1.5 || p.y < -.8) return 0.;
+  float level = fine ? 0. : 1.;
+  float big = 1. - textureLod(noise, vec3(q.x*.17, p.y*.18 - time, q.y*.17), level).g, small_ = 1. - textureLod(noise, vec3(q.x*.50 + .3, p.y*.46 - 2.*time, q.y*.50), level).g;
+  float n = 1.25*(.33 - big*big) + .62*(.33 - small_*small_);         // round billows with deep creases between them
+  if (fine) n += .32*(textureLod(noise, vec3(q.x*1.2, p.y*1.1 - 5.*time, q.y*1.2), 0.).a - .42) + .22*(textureLod(noise, vec3(q.x*2.9, p.y*2.7 - 12.*time, q.y*2.9), 0.).a - .42);
+  return smoothstep(0., .10, 1. - r/R + n*1.2);
+}
+float jet(vec3 p) {  // the fountain's glowing heart
+  vec2 q = p.xz - vec2(.05*p.y, 0.); float r = length(q)/(.10 + .10*p.y);
+  float n = textureLod(noise, vec3(q.x*1.2, p.y*.45 - 4.*time, q.y*1.2), 0.).g + .5*textureLod(noise, vec3(q.x*2.6, p.y*1. - 9.*time, q.y*2.6 + .4), 0.).a;
+  return p.y < -.6 ? 0. : max(exp(-r*r) *(n*1.8 - .35), 0.)*exp(-max(p.y, 0.)*.95);
+}
+vec3 behind(vec3 way, float dither) {
+  vec3 back = sky(way);
+  if (way.y > .01) {  // thin high clouds that still catch the sun
+    vec2 p = way.xz/(way.y + .09);
+    float a = textureLod(noise, vec3(p.x*.15, p.y*.34, .2 + .02*sin(TURN*time)), 0.).r, b = textureLod(noise, vec3(p.x*.5 + a*.5, p.y*1.5, .6 + .02*cos(TURN*time)), 0.).b;
+    float right = max(.5 + .5*dot(normalize(way.xz), normalize(sun.xz)), 0.);
+    back = mix(back, mix(vec3(.10, .10, .16), vec3(1.25, .50, .28), pow(right, 2.6))*DIM, smoothstep(.52, .88, a*.78 + b*.30)*smoothstep(.01, .12, way.y)*.7);
+  }
+  vec3 start = (eye - VENT)/100., light = vec3(0.);
+  float through = 1., t = 15. + dither*.15, seen = 0., weight = 0.;
+  for (int i = 0; i < 100 && through > .02 && t < 27.; i++) {
+    vec3 p = start + way*t;
+    float r = length(p.xz - axis(max(p.y, 0.))), gap = r - girth(max(p.y, 0.))*1.45;
+    if (gap > .1 || p.y < -.8) { t += clamp(gap*.8, .15, 3.); if (p.y < -.8 && way.y <= 0.) break; continue; }
+    float stride = (mirrored ? .34 : .13)*(through < .3 ? 1.7 : 1.);
+    float fire = p.y < 4. && r < 1. ? jet(p) : 0.;
+    light += through*fire*stride*vec3(30., 6.5, 1.1)*DIM;
+    float thick = ash(p, !mirrored);
+    if (thick > .01) {
+      float depth = ash(p + sun*.2, false)*.3 + ash(p + sun*.6, false)*.5 + ash(p + sun*1.4, false)*1. + ash(p + sun*3., false)*1.2;
+      float lit = .9*exp(-depth*3.4) + .1*exp(-depth*.5);
+      vec3 to = vec3(.05, .9, 0.) - p; float d = length(to); to /= d;
+      float hidden = ash(p + to*.25, false)*.3 + ash(p + to*.7, false)*min(d*.6, 1.);
+      vec3 glow = SUNLIGHT*lit*.15 + SHADE*(.45 + .10*p.y)*(1. - .55*ash(p + vec3(0., .5, 0.), false));
+      glow += mix(vec3(1., .10, .02), vec3(1., .28, .05), exp(-hidden))*exp(-hidden*1.5)*20./(d*d*1.2 + .35)*DIM;
+      for (int k = 0; k < 2; k++) {
+        vec3 q = BOLT[k] - p; float f = flash(k);
+        if (f > .01) glow += vec3(.62, .60, 1.)*f*5./(dot(q, q) + .25)*DIM;
+      }
+      float part = through*(1. - exp(-thick*stride*7.));
+      light += part*glow*vec3(.215, .195, .195); seen += part*t; weight += part; through -= part;
+    }
+    t += stride;
+  }
+  if (weight > 0.) back = back*through + sky(way)*.8*(1. - through)*(1. - exp(-seen/weight*100./FAR));
+  return light + back;
+}`;
+
+// The mountain ------------------------------------------------------------------------------
+
+{
+  const COLUMNS = 720, ROWS = 390, at = new Float32Array(ROWS*COLUMNS*3), flow = new Float32Array(ROWS*COLUMNS*4), warm = new Float32Array(ROWS*COLUMNS*4), index = [];
+  const embers = streams.map(({ first, line }) => ({ first, list: line.filter((_, i) => i%5 === 2).map(p => [p.x, slope(p.x, p.z, [0, p.along, p.wide, p.hot]) + 1, p.z, p.wide*p.hot*p.hot]) }));
+  for (let j = 0, k = 0; j < ROWS; j++) for (let i = 0; i < COLUMNS; i++, k++) {
+    const d = j < 350 ? 850 + 1300*j/350 : 2150*1.015**(j - 350), a = -.66 + 1.14*i/(COLUMNS - 1), x = Math.sin(a)*d, z = -Math.cos(a)*d, r = Math.hypot(x - PEAK[0], z - PEAK[1]);
+    const near = nearest(x, z, r), y = slope(x, z, near);
+    at.set([x, y, z], 3*k);
+    flow.set([near[0], near[1], Math.abs(near[0])/near[2], near[3]], 4*k);  // interpolated with its sign, the distance would be 0 between two streams
+    // What the fountain and the streams send here: from where, and how much of it.
+    const fx = VENT[0] - x, fy = VENT[1] + 110 - y, fz = VENT[2] - z, f2 = fx*fx + fy*fy + fz*fz + 2500, f = 5e4/f2/Math.sqrt(f2), light = [fx*f, fy*f, fz*f, 0];
+    for (const { first, list } of embers) for (let m = Math.max(0, Math.round((r - first)/STEP/5) - 10); m < Math.min(list.length, (r - first)/STEP/5 + 10); m++) {
+      const [ex, ey, ez, power] = list[m], dx = ex - x, dy = ey - y, dz = ez - z, d2 = dx*dx + dy*dy + dz*dz + 120, s = power*22/d2, l = 1/Math.sqrt(d2);
+      light[0] += dx*l*s; light[1] += dy*l*s; light[2] += dz*l*s; light[3] += s;
+    }
+    warm.set(light, 4*k);
+    if (i && j) index.push(k, k - 1, k - COLUMNS, k - 1, k - COLUMNS - 1, k - COLUMNS);
+  }
+  const mountain = new THREE.BufferGeometry();
+  mountain.setAttribute('position', new THREE.BufferAttribute(at, 3));
+  mountain.setAttribute('flow', new THREE.BufferAttribute(flow, 4));
+  mountain.setAttribute('warm', new THREE.BufferAttribute(warm, 4));
+  mountain.setIndex(index);
+  mountain.computeVertexNormals();
+  add(mountain, paint(`
+    in vec4 flow, warm; out vec3 at, up; out vec4 stream, glow;
+    void main() { at = position; up = normal; stream = flow; glow = warm; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }`, `
+    in vec3 at, up; in vec4 stream, glow; out vec4 color;
+    float rugged(vec3 at) {  // metres: rills that rain has cut, all of them away from the crater
+      vec2 d = at.xz - vec2(${PEAK}); float a = atan(d.y, d.x)/TURN, r = length(d), lod = 1.5 + 200./r;
+      return dot(vec3(textureLod(noise, vec3(a*22., r*.0034, .3), lod).g, textureLod(noise, vec3(a*41., r*.010, .7), lod).a, grit(at, .09).r), vec3(6., 4., 2.6));
+    }
+    void main() {
+      vec3 p = at, n = normalize(up); float far = length(at - eye); blur_ = far*.0008;
+      if (n.y < 0.) n = -n;
+      float v = stream.z;
+      if (!mirrored) {
+        vec3 a = normalize(cross(n, vec3(0., 0., 1.))), b = cross(n, a); float g = rugged(p), calm = smoothstep(1.0, 1.6, v)*.9 + .1;
+        tiny.y = mix(1., .45 + .10*g, calm);
+        n = normalize(n*2.2 - calm*(a*(rugged(p + a*2.2) - g) + b*(rugged(p + b*2.2) - g)));
+      }
+      vec4 a = texture(noise, p*.0016), b = texture(noise, p*.013), c = texture(noise, p*.07, -1.);
+      vec3 tint = mix(vec3(.030, .029, .033), vec3(.105, .092, .088), b.r*.7 + c.g*.5 - .15);
+      tint = mix(tint, vec3(.11, .055, .040), smoothstep(190., 330., p.y + 120.*(b.r - .5))*.5);         // rusty cinders round the crater
+      tint = mix(tint, vec3(.018, .030, .016)*(.5 + c.g), smoothstep(.50, .58, a.r + .15*(b.b - .5) - p.y*.0006)*smoothstep(150., 400., abs(stream.x)));  // woods that are still there
+      vec3 light;
+      if (mirrored) light = haze(tint*SHADE*2., normalize(p - eye), far);
+      else {
+        light = lit(tint, n, p, 0.); float day = dot(n, sun);  // the shadow maps do for the sun: the mountain stands alone
+        if (day > 0.) light += tint*SUNLIGHT*day*.36*underClouds(p)*mapped(p, n)*exp(-far/FAR);
+      }
+      light += tint*vec3(1., .24, .04)*DIM*(max(dot(n, glow.xyz), 0.)*2.2 + .4*glow.w)*exp(-far/FAR);
+
+      // Lava: a crust that breaks up and drifts along, faster in the middle than at the sides.
+      if (v < 2.) {
+        float s = stream.y, x = stream.x, rag = (textureLod(noise, vec3(s/70., x/40., .3), 0.).b - .5)*1.1;
+        float slow = textureLod(noise, vec3(s/60. - time, x/45., .2), 0.).g*.65 + textureLod(noise, vec3(s/30. - 2.*time, x/22., .7), 0.).a*.5;
+        float fast = textureLod(noise, vec3(s/110. - time, x/30., .5), 0.).g*.65 + textureLod(noise, vec3(s/38. - 3.*time, x/16., .1), 0.).a*.5;
+        float crust = smoothstep(.46, .70, mix(fast, slow, smoothstep(.2, .7, v)) + .20*v + .30*(1. - stream.w) - .12);
+        float open_ = smoothstep(1.12, .72, v + rag), heat = .25 + .85*stream.w - .12*v - .60*crust;
+        light = mix(light, molten(heat)*exp(-far/FAR*.6), open_*smoothstep(-.15, .15, heat));
+      }
+      // The crater, and clots that have just fallen round it.
+      float r = length(p.xz - vec2(${PEAK}));
+      light += molten(1.)*smoothstep(${RIM}., 45., r)*.6;
+      color = vec4(light, 1.);
+    }`), { parts: [2, 3] });
+  for (let i = 0; i < at.length; i += 3*7) if (at[i + 1] > 0) standing.push([at[i], at[i + 1] - 22, at[i + 2]]);
+}
+
+// The shore on this side ------------------------------------------------------------------------
+
+const POOLS = [[2.5, -8.0, 1.8, .36], [-4.3, -7.8, 1.5, .48], [5.8, -11.2, 2.2, .52], [3.2, -5.9, .9, .52]];  // x, z, radius, level
+const craggy = relief(5, { octaves: 5, ridges: .4 }), soft = relief(8, { octaves: 2 });
+const sandy = (x, z) => smooth(1, .74, Math.hypot((x - 8.6)/7.6, (z + 18)/6.6) + .07*Math.sin(x*1.1 + z*.8) + .05*Math.sin(x*2.3 - z*1.7));  // a beach of black sand
+const ground = (x, z) => {
+  const d = Math.hypot(x, z), out = -z - (4.5 + 15*smooth(-1.2, -8, x) + 28*smooth(-1.5, 11, x) + 1.8*soft(x*.4, z*.3 + 3));  // how far beyond the edge
+  // Round tongues of lava that lie against each other, small ones on large ones.
+  let y = .42 + 1.0*smooth(6, 18, x) + .9*smooth(-5, -13, x) + .95*Math.abs(soft(x*.17, z*.21))**.8 + .45*Math.abs(soft(x*.55 + 9, z*.7))**.75 + .16*Math.abs(craggy(x*1.3, z*1.3))**.8;
+  y -= 5.4*smooth(-2.2, 7, out);
+  const sand = sandy(x, z), up = x - 3.2 + .38*(z + 14);
+  if (sand) y += (Math.max(-1.6, 1.15*(1 - Math.exp(-.17*up))) + .05*soft(x*.5, z*.5) - y)*sand;
+  y += 1.7*(1 - sand)*smooth(.10, .8, soft(x*.33 + 4, z*.33))*smooth(11, 3, out)*smooth(-2, 2, out);  // rocks in the surf
+  for (const [px, pz, size, level] of POOLS) {
+    let r = Math.hypot(x - px, (z - pz)*1.25)/size*(1 + .18*soft(x*.9 + 7, z*.9));
+    if (r < 2.4) {  // a bowl with a rim that slopes gently
+      r *= 1 + .12*soft(x*2.6, z*2.6)*smooth(1.5, 1.2, r);
+      const low = level + .12 + (r < 1 ? .42*(r*r - 1) : .20*(r - 1) - 2.5*Math.max(0, r - 1.35)**2), high = low + .06 + Math.max(0, r - 1);
+      y += (Math.min(high, Math.max(low, y)) - y)*smooth(2.4, 1.8, r);
+    }
+  }
+  return y - 3*smooth(60, 90, d);
+};
+{ // the height of the ground near the shore, for the foam and for what hides behind a rock
+  const size = 256, data = new Uint8Array(size*size*4);
+  for (let j = 0; j < size; j++) for (let i = 0; i < size; i++) data[4*(j*size + i)] = 255*Math.min(1, Math.max(0, (ground((i + .5)/size*80 - 40, (j + .5)/size*80 - 75) + 3)/8));
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  shared.shore = { value: texture };
+}
+// The picture that the water mirrors also gives wet rock and still pools their shine: things far away look the same from
+// all of them. The rocks on this side are not in that picture, for they do not. A walk over the height map finds them.
+shared.seen = { value: null };
+const shore = [];
+const ECHO = `
+uniform sampler2D seen, shore;
+float rise(vec2 p) { vec2 uv = (p + vec2(40., 75.))/80.; return any(greaterThan(abs(uv - .5), vec2(.5))) ? -3. : textureLod(shore, uv, 0.).r*8. - 3.; }
+vec3 echo(sampler2D from, vec3 r, float level) {  // what is to be seen in the direction r
+  vec3 v = mat3(viewMatrix)*vec3(r.x, -abs(r.y), r.z), s = sky(vec3(r.x, abs(r.y), r.z))*.8;
+  if (v.z > -.1) return s;
+  vec2 q = v.xy/-v.z/vec2(${(SPAN*camera.aspect).toFixed(5)}, ${SPAN.toFixed(5)});
+  return mix(s, textureLod(from, .5 + .5*clamp(q, -.995, .995), level).rgb, smoothstep(1.35, .95, max(abs(q.x), abs(q.y))));
+}
+float past(vec3 at, vec3 r, int steps) {  // whether a reflection gets past the rocks
+  float more = pow(80., 1./float(steps - 1)), hit = 0., t = .15*pow(more, speckle());
+  for (int i = 0; i < steps; i++, t *= more) hit = max(hit, (rise(at.xz + r.xz*t) - at.y - abs(r.y)*t)/(.06 + .06*t));
+  return smoothstep(.9, .1, hit);
+}
+const vec3 STONE = vec3(.11, .09, .10);  // what is seen instead`;
+const FINISH = 'color = vec4(lit(c, normalize(normal), p, 1.), 1.);';
+{
+  const before = world.children.length, tint = `${ECHO}
+    float film = 0.;  // how wet
+    vec3 tint(vec3 at, inout vec3 normal, float far) {
+      vec4 a = texture(noise, at*.11), b = grit(at, .9);
+      film = (.25 + .75*smoothstep(1.7, .4, at.y + 1.8*(a.r - .5)))*smoothstep(.25, .75, b.r);
+      float sand = sandy(at.xz);
+      film *= 1. - .85*sand*smoothstep(.15, .5, at.y);
+      return mix(mix(vec3(.068, .070, .080), vec3(.17, .165, .172), b.g*.6 + a.b*.4), vec3(.110, .112, .122)*(.8 + .4*b.a), sand)*mix(1., .65, film);
+    }
+    vec3 shine(vec3 n, vec3 at) {
+      vec3 way = normalize(at - eye), r = reflect(way, n), half_ = normalize(sun - way);
+      float f = .05 + .95*pow(1. - clamp(dot(-way, n), .06, 1.), 5.);
+      return (mix(STONE*SHADE, echo(seen, r, 2.5), past(at + n*.1, r, 6))*smoothstep(-.15, .2, r.y)*tiny.y + SUNLIGHT*sunHere*pow(max(dot(n, half_), 0.), 140.)*5.)*f*film;
+    }`;
+  const rock = `float sandy(vec2 p) { return smoothstep(1., .74, length((p - vec2(8.6, -18.))/vec2(7.6, 6.6)) + .07*sin(p.x*1.1 + p.y*.8) + .05*sin(p.x*2.3 - p.y*1.7)); }
+  float grain(vec3 at) {  // folds like rope where the skin of a flow was pushed together, rubble elsewhere
+    vec4 a = grit(at, .27), c = grit(at, 1.7); float fine = grit(at, 5.3).a, sand = sandy(at.xz);
+    float fold = fract(dot(at.xz, vec2(1.9, 3.3)) + a.r*7. + a.b*1.2), rope = 1. - pow(abs(fold*2. - 1.), 2.4);
+    float rubble = c.g*.40 + a.a*.45 + c.b*.35 - .25, crack = smoothstep(0., .10, abs(a.b - .5));
+    return DEEP*clamp(mix(rubble, .30 + .34*rope*(.4 + a.r), smoothstep(.44, .54, a.r))*(.45 + .55*crack) + (fine - .4)*.26, 0., 1.)*(1. - sand) + DEEP*sand*(.42 + .10*c.r + .05*fine);
+  }`;
+  land({ height: ground, from: 2.7, to: 75, fan: 1.6, rows: 200, columns: 640, close: 15, deep: .11, grain: rock, tint });
+  const list = [];
+  while (list.length < 9) {
+    const d = 5 + 26*next(), a = (next() - .5)*1.4, x = Math.sin(a)*d, z = -Math.cos(a)*d, y = ground(x, z), size = .12 + .35*next()**1.5;
+    if (y < .1 || sandy(x, z) > 0 || POOLS.some(p => Math.hypot(x - p[0], z - p[1]) < p[2] + size) || d < 7 && size > .3) continue;
+    list.push([x, y + size*.15, z, size]);
+  }
+  stones(list, { deep: .07, flat: .6, grain: rock, tint });
+  for (const mesh of world.children.slice(before)) {
+    mesh.material.fragmentShader = mesh.material.fragmentShader.replace(FINISH, 'normal = normalize(normal); color = vec4(lit(c, normal, p, 1.), 1.); color.rgb += shine(normal, p);');
+    shore.push(mesh);
+  }
+  for (let x = -60; x <= 60; x += .3) for (let z = 2; z > -75; z -= .3) { const y = ground(x, z); if (y > -.6) standing.push([x, y - .12, z]); }
+}
+
+// Palms --------------------------------------------------------------------------------------------
+
+{
+  const V = (x, y, z) => new THREE.Vector3(x, y, z), place = [], face = [], bend = [], index = [], UP = V(0, 1, 0);
+  const crown = (middle, long) => {
+    for (let i = 0; i < 24; i++) {
+      const old = i/23, a = i*2.39996 + .5*next(), out = V(Math.cos(a), 0, Math.sin(a)), side = V(-Math.sin(a), 0, Math.cos(a)), own = next();
+      const size = long*(.72 + .35*next()), start = 1.3 - 1.95*old + .3*(next() - .5), fall = .95 + .7*next(), p = middle.clone(), JOINTS = 46;
+      const point = (q, n, t, v) => { place.push(q.x, q.y, q.z); face.push(n.x, n.y, n.z); bend.push(t, v, own, a); };
+      for (let k = 0; k <= JOINTS; k++) {
+        const t = k/JOINTS, e = Math.max(-1.45, start - fall*t**1.4), T = out.clone().multiplyScalar(Math.cos(e)).addScaledVector(UP, Math.sin(e));
+        T.x += .30*t;  // the wind
+        T.normalize();
+        const N = side.clone().cross(T).normalize(), wide = .032*(1 - t) + .007;
+        if (N.y < 0) N.negate();
+        for (const s of [-1, 1]) point(p.clone().addScaledVector(side, s*wide), N, t, 0);
+        const c = place.length/3 - 1;
+        if (k) index.push(c, c - 1, stem, c - 1, stem - 1, stem);
+        var stem = c;
+        if (k > 5 && next() > .04 + .12*old) for (const hand of [-1, 1]) {
+          const l = size*.25*Math.sin(Math.PI*(.13 + .80*t))**.7*(.82 + .3*next()), open = 1.2 - .75*t + .14*(next() - .5), hang = .22 + .30*next() + .2*old;
+          const way = T.clone().multiplyScalar(Math.cos(open)).addScaledVector(side, hand*Math.sin(open)).addScaledVector(N, .25 - .3*old).normalize();
+          for (let j = 0; j < 4; j++) {
+            const v = j/3, q = p.clone().addScaledVector(way, l*v).addScaledVector(UP, -hang*l*v*v), w = [.017, .026, .020, .003][j];
+            for (const s of [-1, 1]) point(q.clone().addScaledVector(T, s*w), N.clone().addScaledVector(way, .5*hang*v).normalize(), t, v);
+            if (j) { const c = place.length/3 - 1; index.push(c, c - 1, c - 2, c - 1, c - 3, c - 2); }
+          }
+        }
+        if (k%6 === 0) for (const s of [-.4, .4]) standing.push(p.clone().addScaledVector(side, s*size*.2).toArray());
+        p.addScaledVector(T, size/JOINTS);
+      }
+    }
+  };
+  const palm = (x, z, [aside, ahead], tall, long) => {
+    const y = ground(x, z) - .2, curve = new THREE.QuadraticBezierCurve3(V(x, y, z), V(x + aside*.2, y + tall*.6, z + ahead*.3), V(x + aside, y + tall, z + ahead)), ROWS = 300, at = [], up = [], list = [];
+    for (let j = 0; j <= ROWS; j++) for (let i = 0; i <= 14; i++) {
+      const t = j/ROWS, a = i/14*2*Math.PI, n = V(Math.cos(a), 0, Math.sin(a)), h = t*tall, ring = h*7.5 + .12*Math.sin(a + h), lip = (1 - ring%1)**2;  // each fallen leaf has left a lip
+      const p = curve.getPoint(t).addScaledVector(n, .115 + .05*(1 - t) + .13*Math.exp(-h/.4) + .012*lip);
+      at.push(p.x, p.y, p.z); up.push(n.x, .5*lip - .1, n.z);
+      if (i && j) { const c = at.length/3 - 1; list.push(c, c - 1, c - 15, c - 1, c - 16, c - 15); }
+    }
+    const trunk = new THREE.BufferGeometry();
+    trunk.setAttribute('position', new THREE.Float32BufferAttribute(at, 3));
+    trunk.setAttribute('normal', new THREE.Float32BufferAttribute(up, 3));
+    trunk.setIndex(list);
+    solid(trunk, [.20, .165, .135], { rough: .5, deep: .02, grain: 'float grain(vec3 at) { return DEEP*clamp((1. - fract(at.y*7.5 + grit(at, .9).r))*.55 + (grit(at*vec3(1., .3, 1.), 5.).b - .3)*.8, 0., 1.); }' });
+    crown(curve.getPoint(1), long);
+  };
+  palm(13.6, -24, [-2.6, .5], 8.2, 3.7);
+  palm(15.6, -26.5, [.6, 0], 10.4, 3.9);
+  palm(12.4, -30, [-1.0, -.6], 6.6, 3.4);
+  palm(-11.6, -17.5, [1.4, .4], 7.6, 3.6);
+  // Young ones, hardly in the picture: their shadows fall over the rocks and the sand.
+  palm(8.6, -8.4, [-.2, 0], .9, 2.8);
+  palm(15, -19.4, [-.3, 0], 1.5, 3.0);
+  const leaves = new THREE.BufferGeometry();
+  leaves.setAttribute('position', new THREE.Float32BufferAttribute(place, 3));
+  leaves.setAttribute('normal', new THREE.Float32BufferAttribute(face, 3));
+  leaves.setAttribute('bend', new THREE.Float32BufferAttribute(bend, 4));
+  leaves.setIndex(index);
+  add(leaves, paint(`
+    in vec4 bend; out vec3 at, up;
+    void main() {
+      float own = bend.z*TURN, t = bend.x;
+      at = position; up = normal;
+      at += t*t*(vec3(-sin(bend.w), 0., cos(bend.w))*(.16*sin(TURN*4.*time + own) + .06*sin(TURN*9.*time + own*2.)) + vec3(0., .12*sin(TURN*5.*time + own*3.) + .04*sin(TURN*11.*time + own), 0.));
+      at += normal*bend.y*bend.y*.03*sin(TURN*13.*time + own + t*31.);
+      gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.);
+    }`, `
+    in vec3 at, up; out vec4 color;
+    void main() {
+      vec3 n = normalize(up), tint = vec3(.080, .100, .028); if (dot(n, at - eye) > 0.) n = -n;
+      color = vec4(lit(tint, n, at, 1.) + through(tint, n, at, 1.), 1.);
+    }`, { thin: true }));
+}
+
+// Water --------------------------------------------------------------------------------------------
+
+const sea = water({
+  waves: waves({ height: .30, from: 3, to: 34, wind: 1.9, spread: 1.7, count: 30 }), fan: 1.7, to: 26000, from: 3, rows: 340, columns: 320, deep: [.010, .036, .046], clear: [.05, .22, .20],
+  foam: `${ECHO}
+  float foam(vec3 at, vec3 normal) {
+    float deep_ = at.y - rise(at.xz);
+    if (deep_ > 2.6) return 0.;
+    float net = 1. - abs(texture(noise, vec3(at.xz*.31, .2 + time)).b - .5)*7., web = 1. - abs(texture(noise, vec3(at.xz*.83 + .3, .7 - time)).r - .5)*6.;
+    float bed = texture(noise, vec3(at.xz*.09, time)).r;
+    return smoothstep(.25, 1.1, max(net, web)*.8 + (bed - .5)*2. + .9*exp(-deep_*2.4) - .35)*smoothstep(2.2, .2, deep_ + (bed - .5)*2.4);
+  }` });
+sea.material.fragmentShader = sea.material.fragmentShader.replace(/void main\(\) \{\s+vec3 way[\s\S]*$/, `
+  void main() {
+    vec3 way = at - eye, normal; float far = length(way); way /= far;
+    swell(rest, far*.0010/max(.05, -way.y)*.35, normal);
+    float lod = log2(max(far*.0010/max(.08, -way.y)*30., 1.));
+    vec2 ripple = (textureLod(noise, vec3(rest*vec2(.23, .31), time), lod).rb - .5)*vec2(.16, .20) + (textureLod(noise, vec3(rest*vec2(.9, 1.2) + .4, 2.*time), lod + 2.).br - .5)*.14;
+    normal = normalize(normal + vec3(ripple.x, 0., ripple.y));
+    float rough = mix(.025, .11, smoothstep(8., 400., far));  // slopes of waves that are too small to see from here
+    float shine = .02 + .98*pow(1. - clamp(dot(-way, normal), .10 + rough*.6, 1.), 5.);
+    vec3 ahead = normalize(vec3(way.x, 0., way.z)), image = vec3(0.); float sum = 0.;
+    for (int i = 0; i < 3; i++) {
+      float k = (float(i) + speckle())/3.*2. - 1., w = exp(-k*k*2.);
+      image += w*echo(mirror, reflect(way, normalize(normal - ahead*k*rough*1.9)), .6 + 1.4*smoothstep(20., 300., far)); sum += w;
+    }
+    image /= sum;
+    if (far < 70.) image = mix(STONE*SHADE, image, past(at, reflect(way, normal), 6));
+    sunHere = underClouds(at)*(far < 90. ? mapped(at, normal) : 1.);
+    float toward = pow(max(dot(way, sun), 0.), 2.), high = max(at.y + .10, 0.);
+    vec3 body = deep*(SHADE*4. + SUNLIGHT*.05*sunHere) + clear*(SHADE*.6 + SUNLIGHT*sunHere*(.10 + .8*toward))*high;
+    vec3 c = mix(body, image, shine) + SUNLIGHT*sunHere*pow(max(dot(normal, normalize(sun - way)), 0.), 180.)*7.*shine;
+    float froth = far < 70. ? foam(at, normal) : 0.;
+    if (froth > .004) c = mix(c, lit(vec3(.72), normal, at, 1.) + image*.05, min(froth, 1.));
+    color = vec4(haze(c, way, far), 1.);
+  }`);
+shared.seen.value = sea.material.uniforms.mirror.value;
+let there = true;  // when the kit takes the water away, to draw what it mirrors, the shore goes as well
+Object.defineProperty(sea, 'visible', { get: () => there, set(on) { there = on; if (shared.mirrored.value) for (const mesh of shore) mesh.visible = on; } });
+
+for (const [x, z, size, y] of POOLS) {
+  shore.push(add(new THREE.CircleGeometry(size*1.2, 48).rotateX(-Math.PI/2).scale(1, 1, .8).translate(x, y, z), paint(`${waves({ height: .004, from: 13, to: 30, count: 16, wind: .4, spread: 3 })}
+    out vec3 at, up; void main() { at = position; swell(at.xz, .01, up); gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }`, `${ECHO}
+    in vec3 at, up; out vec4 color;
+    void main() {
+      vec3 way = normalize(at - eye), n = normalize(up); float f = min(.08 + 1.4*pow(1. - clamp(dot(-way, n), 0., 1.), 4.), 1.);
+      vec3 r = reflect(way, n);
+      color = vec4(mix(STONE*SHADE, echo(seen, r, 0.), past(at, r, 16))*f, .85 + .15*f);
+    }`, { transparent: true, depthWrite: false, premultipliedAlpha: true })));
+}
+
+// Steam ----------------------------------------------------------------------------------------------
+
+const steam = (x, z, size, more) => {
+  const mesh = add(new THREE.PlaneGeometry(3.6*size, 3.2*size).translate(x + .7*size, 1.5*size, z + .8*size), paint(
+    'out vec3 at; void main() { at = position; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }', `
+    uniform vec4 foot; in vec3 at; out vec4 color;
+    // Lengths are in sizes of the cloud, from where the lava meets the sea.
+    float puff(vec3 p, bool fine) {
+      vec2 q = p.xz - vec2(.16*p.y + .06*p.y*p.y, 0.); float r = length(q*vec2(1., 1.2))/(.30 + .34*p.y);
+      if (r > 1.6 || p.y < -.05) return 0.;
+      float n = textureLod(noise, vec3(q.x*.70, p.y*.70 - time, q.y*.70 + foot.w*.01), 0.).g - .42 + .55*(textureLod(noise, vec3(q.x*1.7, p.y*1.5 - 2.*time, q.y*1.7), 0.).g - .42);
+      if (fine) n += .42*(textureLod(noise, vec3(q.x*3.9, p.y*3.5 - 5.*time, q.y*3.9), 0.).a - .42);
+      return smoothstep(0., .5, 1. - r + n*1.35 - .13*p.y*p.y)*smoothstep(3., 1.2, p.y);
+    }
+    void main() {
+      vec3 way = normalize(at - eye), start = (at - foot.xyz)/foot.w, light = vec3(0.);
+      float steps = mirrored ? 6. : 11., stride = 1.7/steps, through = 1., t = stride*speckle();
+      for (float i = 0.; i < steps && through > .03; i++, t += stride) {
+        vec3 p = start + way*t; float thick = puff(p, true);
+        if (thick < .01) continue;
+        float depth = puff(p + sun*.14, false)*.3 + puff(p + sun*.55, false)*.7;
+        vec3 fire = p - vec3(0., .02, .1);
+        vec3 glow = SUNLIGHT*(.85*exp(-depth*5.) + .15*exp(-depth*.9))*.21 + SHADE*(1. + .5*p.y) + vec3(1., .25, .05)*DIM*(.55/(dot(fire, fire)*3. + .12) + .08);
+        float part = through*(1. - exp(-thick*stride*7.));
+        light += part*glow*.85; through -= part;
+      }
+      float far = length(at - eye);
+      color = vec4(through < 1. ? haze(light/(1. - through), way, far)*(1. - through) : vec3(0.), 1. - through);
+    }`, { transparent: true, depthWrite: false, premultipliedAlpha: true, uniforms: { foot: { value: new THREE.Vector4(x, 0, z, size) } } }));
+  mesh.renderOrder = 4;
+};
+steam(SECOND.x, SECOND.z, 55);
+steam(ENTRY.x, ENTRY.z, 100);
+
+// What the fountain throws out ------------------------------------------------------------------------------
+
+{
+  const COUNT = 15000, fly = [], spot = [], rest = [], G = 9.81, seconds = 12;
+  while (fly.length < 3*COUNT) {
+    const phase = next(), big = next() < .03, gust = 1 + .16*Math.sin(2*Math.PI*(3*phase + .1)) + .10*Math.sin(2*Math.PI*(7*phase + .6)) + .06*Math.sin(2*Math.PI*(17*phase));
+    const a = next()*2*Math.PI, out = big ? .10 + .42*next() : .20*Math.sqrt(-2*Math.log(1 - next()*.98))*(.4 + next()*.6), v = (big ? 52 + 24*next() : 24 + 46*next()**.6)*gust;
+    const speed = [Math.cos(a)*Math.sin(out)*v + 2, Math.cos(out)*v, Math.sin(a)*Math.sin(out)*v];
+    let t = v*Math.cos(out)/G, x, y, z, r, low;
+    do {  // until it lands
+      t += .12; x = VENT[0] + speed[0]*t; z = VENT[2] + speed[2]*t; y = VENT[1] - 20 + speed[1]*t - G/2*t*t; r = Math.hypot(x - PEAK[0], z - PEAK[1]);
+      low = r < RIM ? VENT[1] - 40 : y < cone(r) + 45 ? slope(x, z, nearest(x, z, r)) : -1e3;
+    } while (y > low);
+    const size = big ? 1.3 + 1.5*next()**2 : .7 + 1.6*next()**2, life = t + (r < RIM ? 0 : 2 + 7*next());
+    for (let copy = 0; copy*seconds < life; copy++) { fly.push(...speed); spot.push(phase, copy, size, t); rest.push(x - PEAK[0], life, z - PEAK[1], big ? 1.12 + .1*next() : .9 + .25*next()); }
+  }
+  const quad = new THREE.InstancedBufferGeometry();
+  quad.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  quad.setIndex([0, 1, 2, 0, 2, 3]);
+  for (const [name, list, n] of [['fly', fly, 3], ['spot', spot, 4], ['rest', rest, 4]]) quad.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(list), n));
+  quad.instanceCount = fly.length/3;
+  add(quad, paint(`
+    in vec3 fly; in vec4 spot, rest; out vec2 q; out float heat, faint;
+    void main() {
+      float age = ${seconds}.*(fract(time - spot.x) + spot.y), t = min(age, spot.w), slid = age - t;
+      vec3 v = fly - vec3(0., ${G}*t, 0.), p = vec3(${VENT[0]}., ${VENT[1] - 20}., ${VENT[2]}.) + fly*t - vec3(0., ${G/2}*t*t, 0.);
+      if (slid > 0.) { vec3 down = normalize(vec3(rest.x, -.75*length(rest.xz), rest.z)); v = down*9.*exp(-slid*.4); p += down*22.*(1. - exp(-slid*.4)); p.y += 1.5; }
+      vec3 way = p - eye; float dist = length(way), pixel = dist*${(2*SPAN/height).toFixed(6)}, size = max(spot.z, pixel*.75), speed = length(v);
+      vec3 along = v/speed, side = normalize(cross(along, way));
+      p += side*position.x*size*.5*(.65 + .35*position.y) + along*position.y*(size*.5 + speed*mix(.045, .16, smoothstep(1.2, 1.4, spot.z)));
+      heat = rest.w - age*mix(.075, .045, smoothstep(1., 3., spot.z)) - .06*slid; faint = spot.z*spot.z/(size*size)*smoothstep(rest.y, rest.y - 1.5, age); q = position.xy;
+      gl_Position = projectionMatrix*viewMatrix*vec4(p, 1.);
+      if (age > rest.y) gl_Position = vec4(9., 9., 9., 1.);
+    }`, `
+    in vec2 q; in float heat, faint; out vec4 color;
+    void main() { float a = faint*smoothstep(1., .5, length(q)); color = vec4(molten(heat)*1.6*a, a*.85); }`, { transparent: true, depthWrite: false, premultipliedAlpha: true })).renderOrder = 2;
+}
+
+// Lightning --------------------------------------------------------------------------------------------------
+
+{
+  const chance = random(21), place = [], tone = [], index = [];
+  const bolt = (a, b, wide, which, strong) => {
+    let line = [a, b];
+    for (let n = 0, off = a.distanceTo(b)*.16; n < 6; n++, off *= .56) line = line.flatMap((p, i) => i ? [line[i - 1].clone().lerp(p, .5).add(new THREE.Vector3((chance() - .5)*2*off, (chance() - .5)*1.2*off, 0)), p] : [p]);
+    line.forEach((p, i) => {
+      const to = line[Math.min(i + 1, line.length - 1)].clone().sub(line[Math.max(i - 1, 0)]).normalize(), t = i/(line.length - 1), w = wide*(1 - .6*t);
+      for (const side of [-1, 1]) { place.push(p.x - to.y*w*side, p.y + to.x*w*side, p.z); tone.push(side, strong*(1 - .65*t), which); }
+      if (i) { const k = place.length/3 - 1; index.push(k, k - 1, k - 2, k - 1, k - 3, k - 2); }
+      if (strong > .4 && i > 6 && i < line.length - 4 && chance() < .10) bolt(p, p.clone().add(new THREE.Vector3((chance() - .5)*150, -30 - 80*chance(), 0)), wide*.6, which, strong*.45);
+    });
+  };
+  const at = (i, x, y) => new THREE.Vector3(VENT[0] + (BOLTS[i][0] + x)*100, VENT[1] + (BOLTS[i][1] + y)*100, VENT[2] + 200);
+  bolt(at(0, .5, 1.5), at(0, -.6, -1.8), 2.2, 0, 1);
+  bolt(at(0, .3, 1.1), at(0, 1.3, -.7), 1.8, 0, .7);
+  bolt(at(1, -.5, .9), at(1, .4, -1.2), 2.2, 1, 1);
+  const fork = new THREE.BufferGeometry();
+  fork.setAttribute('position', new THREE.Float32BufferAttribute(place, 3));
+  fork.setAttribute('tone', new THREE.Float32BufferAttribute(tone, 3));
+  fork.setIndex(index);
+  add(fork, paint('in vec3 tone; out vec3 at, own; void main() { at = position; own = tone; gl_Position = projectionMatrix*viewMatrix*vec4(at, 1.); }', `
+    in vec3 at, own; out vec4 color;
+    void main() {  // ash hides parts of it
+      float veil = smoothstep(.30, .62, texture(noise, vec3(at.xy*.0045, .4)).g), x = own.x;
+      color = vec4(vec3(.72, .70, 1.)*flash(int(own.z + .5))*own.y*veil*16.*DIM*(1. - x*x), 0.);
+    }`, { transparent: true, depthWrite: false, premultipliedAlpha: true })).renderOrder = 1;
+}
+
+const [glow, fountain] = [0, 1].map(i => shared.lampColor.value[i].clone());
+shoot({ behind: ASH, exposure: 1.1/DIM, glow: .16, glowFrom: 1.2*DIM, each: time => {  // the light of the fountain is never still
+  const beat = 1 + .10*Math.sin(2*Math.PI*(3*time + .1)) + .07*Math.sin(2*Math.PI*(7*time + .6)) + .05*Math.sin(2*Math.PI*17*time);
+  shared.lampColor.value[0].copy(glow).multiplyScalar(beat);
+  shared.lampColor.value[1].copy(fountain).multiplyScalar(beat);
+} });
+</script>
