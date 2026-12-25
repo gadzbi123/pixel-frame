@@ -31,7 +31,7 @@ const { world, shared, next, standing, paint, add, solid, firs, land, water, sho
   air: `
 const vec3 SUNLIGHT = vec3(1., .85, .66)*7.4;
 const vec3 SHADE = vec3(.165, .220, .300);
-const float FAR = 19000.;
+const float FAR = 11000.;
 uniform sampler3D body; uniform sampler2D course, cast_;
 const vec3 VENT = ${vec3(VENT)}, BOX_FROM = ${vec3(FROM)}, BOX = ${vec3(BOX.map(n => n*CELL))};
 // The column at a place: metres/100 to its surface, how much sun and how much sky gets there, how much ash is in it.
@@ -188,10 +188,10 @@ const country = (x, z) => {
 // Puffs that swell as they rise and drift off with the wind. Each lives for LOOPS loops; at the end of one, every puff
 // is where the one before it began.
 const column = (() => {
-  const LOOPS = 12, SPEED = 5, LARGE = 8, SMALL = 18, STEP = .25, [W, H, D] = BOX, N = W*H*D, K = 3;
+  const LOOPS = 12, SPEED = 5, LARGE = 6, SMALL = 18, STEP = .25, [W, H, D] = BOX, N = W*H*D, K = 3;
   const line = [];  // of the middle: [aside, up, sine and cosine of the slant] every STEP
   for (let s = 0, x = 0, y = -1.4; s <= LOOPS*SPEED + 1; s += STEP) {
-    const slant = 1.54*smooth(0, 13, s), p = [Math.sin(slant), Math.cos(slant)];
+    const slant = .06 + 1.20*smooth(1, 15.5, s) + .20*smooth(15, 40, s), p = [Math.sin(slant), Math.cos(slant)];
     line.push([x, y, ...p]);
     x += p[0]*STEP; y += p[1]*STEP;
   }
@@ -207,9 +207,11 @@ const column = (() => {
   map.minFilter = map.magFilter = THREE.LinearFilter;
   map.needsUpdate = true;
 
+  const gust = t => t + .14*Math.sin(2*Math.PI*t);  // it comes in bursts
   const wander = relief(33, { octaves: 2 }), puffs = [...Array(LARGE + SMALL)].map((_, j) => j < LARGE
-    ? { phase: (j + .6*next())/LARGE, a: j*2.4 + next(), out: j%3 ? .40 + .35*next() : .1, size: .32 + .36*next(), own: j*3.7 }
-    : { phase: (j - LARGE + .6*next())/SMALL, a: j*2.4 + next(), out: .72 + .28*next(), size: .15 + .20*next()**2, own: j*3.7 });  // smaller heads all over it
+    ? { phase: gust((j + .6*next())/LARGE), a: j*2.4 + next(), out: j%3 ? .40 + .35*next() : .1, size: .32 + .36*next(), own: j*3.7 }
+    : { phase: gust((j - LARGE + .6*next())/SMALL), a: j*2.4 + next(), out: .72 + .28*next(), size: .15 + .20*next()**2, own: j*3.7 });  // smaller heads all over it
+  const thin = Float32Array.from({ length: W }, (_, i) => 1 - .95*smooth(4, 26, FROM[0] + i*CELL));  // how dense it still is, that far downwind
   const sum = new Float32Array(N), dust = new Float32Array(N), data = new Uint8Array(N*4), sun = new Float32Array(W*H*D), open_ = new Float32Array(N);
   const shade = new Float32Array(CAST.size**2), bytes = new Uint8Array(CAST.size**2), below = new THREE.DataTexture(bytes, CAST.size, CAST.size, THREE.RedFormat);
   below.minFilter = below.magFilter = THREE.LinearFilter;
@@ -219,10 +221,10 @@ const column = (() => {
   const rise = time => {
     sum.fill(1e-5); dust.fill(0); shade.fill(1e-5);
     for (let k = 0; k < LOOPS; k++) for (const { phase, a, out, size, own } of puffs) {
-      const s = SPEED*((k + phase + time)%LOOPS), i = Math.floor(s/STEP), f = s/STEP - i, [x0, y0, sn, cs] = line[i], girth = 1.35 + 5*(1 - Math.exp(-s/24));
+      const s = SPEED*((k + phase + time)%LOOPS), i = Math.floor(s/STEP), f = s/STEP - i, [x0, y0, sn, cs] = line[i], girth = 1.15 + 4.1*(1 - Math.exp(-s/19));
       const turned = a + .055*s + .9*wander(own, s*.07), o = girth*out*(1 + .35*wander(own + 9, s*.09)), u = o*Math.cos(turned), ash = .5 + .75*wander(own + 5, s*.05);
       const x = x0 + sn*f*STEP + u*cs, y = y0 + cs*f*STEP - u*sn, z = o*Math.sin(turned) + .16*Math.max(0, s - 6),  // a little towards us, so that its shadow falls on this side
-        r = girth*size*(1 + .40*wander(own + 14, s*.10))*(.4 + .6*smooth(0, 2, s))*(1 - .6*smooth(48, 60, s));
+        r = girth*size*(1 + .55*wander(own + 14, s*.10))*(.4 + .6*smooth(0, 2, s))*(1 - .6*smooth(48, 60, s));
       const middle = V(x, y, z), flat = r - 9*smooth(14, 26, s), [u0, v0] = [ACROSS, ALONG].map((axis, n) => (middle.dot(axis) - CAST.from[n])/CAST.cell - .5), wide = (flat + 1.5)/CAST.cell;
       for (let j = Math.max(0, Math.ceil(v0 - wide)); j <= Math.min(CAST.size - 1, v0 + wide); j++) for (let i = Math.max(0, Math.ceil(u0 - wide)); i <= Math.min(CAST.size - 1, u0 + wide); i++)
         shade[j*CAST.size + i] += Math.exp(-K*(Math.hypot(i - u0, j - v0)*CAST.cell - flat));
@@ -248,12 +250,12 @@ const column = (() => {
     for (let i = W - 1; i >= 0; i--) for (let m = 0; m < D; m++) for (let j = 0; j < H; j++) {
       const n = i + W*(j + H*m), d = -Math.log(sum[n])/K;
       sum[n] = d; dust[n] /= Math.exp(-K*d);
-      sun[n] = from(sun, i + 1, j + dy, m + dz)*Math.exp(-.60*Math.min(1, Math.max(0, .5 - d))*path);
+      sun[n] = from(sun, i + 1, j + dy, m + dz)*Math.exp(-.60*thin[i]*Math.min(1, Math.max(0, .5 - d))*path);
     }
     for (let j = H - 1; j >= 0; j--) for (let m = 0; m < D; m++) for (let i = 0; i < W; i++) {
       const n = i + W*(j + H*m), up = n + W;
       const seen = j === H - 1 || !i || !m || i === W - 1 || m === D - 1 ? 1 : .3*open_[up] + .175*(open_[up - 1] + open_[up + 1] + open_[up - W*H] + open_[up + W*H]);
-      open_[n] = seen*Math.exp(-.30*Math.min(1, Math.max(0, .5 - sum[n]))*CELL) + .006;
+      open_[n] = seen*Math.exp(-.30*thin[i]*Math.min(1, Math.max(0, .5 - sum[n]))*CELL) + .006;
       data[4*n] = 255*Math.min(1, Math.max(0, (sum[n] + 2)/5)); data[4*n + 1] = 255*sun[n]; data[4*n + 2] = 255*Math.min(1, open_[n]); data[4*n + 3] = 255*Math.min(1, Math.max(0, dust[n]));
     }
     shade.forEach((v, i) => { bytes[i] = 255*smooth(-.9, .5, -Math.log(v)/K); });
@@ -291,21 +293,22 @@ vec3 behind(vec3 way, float dither) {
     vec3 p = start + way*t; vec4 c = column(p);
     if (c.r > 1.5) { t += max(c.r - 1.2, .3); continue; }
     vec2 along = textureLod(course, (p.xy - BOX_FROM.xy)/BOX.xy, 0.).rg;
-    float d = skin(p, c.r, true) + 1.6*smoothstep(34., 62., along.x)*(.75 - 1.6*bump), faint = smoothstep(14., 50., along.x), soft = mix(.08, .9, faint);
+    float d = skin(p, c.r, true), age = smoothstep(6., 37., along.x), faint = sqrt(age), soft = mix(.08, 2.6, faint);
+    d = mix(d, c.r - bump*.8, faint*.6) + age*(1.3 - 4.5*bump);  // the wind smooths the billows and wears them away
     if (d > .02) { t += max(d*.55, .12); continue; }
-    float thick = smoothstep(.02, -soft, d)*mix(12., 1.4, faint)*smoothstep(60., 48., along.x);
+    float thick = smoothstep(.02, -soft, d)*mix(12., .22, pow(age, .35))*smoothstep(50., 28., along.x);
     float near = 0.;
     for (float k = mirrored ? .5 : .22; k < 1.5; k *= 2.4) { vec3 q = p + sun*k; near += smoothstep(.1, -.35, skin(q, column(q).r, false))*k; }
-    float lit_ = (.86*c.g + .14*pow(c.g, .3))*exp(-near*1.7)*(1. - .30*exp(d*9.)), deep_ = (.35 + .65*c.b)*(.62 + .38*exp(-near))*clamp(.90 + 1.2*bump, .4, 1.4);
+    float lit_ = (.86*c.g + .14*pow(c.g, .3))*exp(-near*1.7*(1. - .9*age))*(1. - .30*exp(d*9.)), deep_ = (.35 + .65*c.b)*(.62 + .38*exp(-near*(1. - age)))*clamp(.90 + 1.2*bump, .4, 1.4);
     if (weight == 0. && !mirrored) {
       n = normalize(vec3(column(p + vec3(.6, 0., 0.)).r, column(p + vec3(0., .6, 0.)).r, column(p + vec3(0., 0., .6)).r) - c.r + 1e-4);
-      cleft = .30 + .85*smoothstep(.1, 1.2, column(p + n*1.3).r - c.r);  // less light in the clefts between two heads
+      cleft = mix(.30 + .85*smoothstep(.1, 1.2, column(p + n*1.3).r - c.r), 1., age);  // less light in the clefts between two heads
     }
     deep_ *= cleft;
     vec3 tint = mix(vec3(.94, .93, .92), vec3(.52, .49, .47), clamp(c.a*.9 + .5*smoothstep(8., 0., along.x) - .2, 0., 1.))*mix(.26, 1., smoothstep(1.0, 4.5, along.x));
     vec3 glow = tint*(SUNLIGHT*(lit_*.45 + .06*smoothstep(-.4, 1., dot(n, sun))*deep_) + (SHADE*(2.0 + n.y) + vec3(.27, .235, .195))*deep_);
     glow += vec3(1., .36, .04)*1.5*exp(-max(along.x - 1.5, 0.)*1.5)*exp(d*1.5);
-    float stride = mirrored ? .3 : .15, part = through*(1. - exp(-thick*stride));
+    float stride = (mirrored ? .3 : .15)*(1. + 3.*age), part = through*(1. - exp(-thick*stride));
     light += part*glow; seen += part*t; weight += part; through -= part;
     t += stride;
   }
@@ -492,9 +495,9 @@ const LEAF = paint(`
     vec3 way = at - eye, n = normalize(normal_); float far = length(way); way /= far;
     if (dot(n, way) > 0.) n = -n;
     float leaf = step(0., tooth.w), rib = tooth.y < 0. ? 0. : smoothstep(.09, .03, abs(tooth.z));
-    vec3 c = tint*(1. + .5*leaf*(texture(noise, at*3.1).b - .5)); c = mix(c, vec3(.22, .24, .06), rib*leaf*.6);
+    vec3 c = tint*(1. + 1.1*leaf*(texture(noise, at*3.1).b - .5) + .7*leaf*(texture(noise, at*.55).r - .5)); c = mix(c, vec3(.22, .24, .06), rib*leaf*.6);
     vec3 light = lit(c, n, at, 1.) + through(c*vec3(1.25, 1.25, .8), n, at, 1.5*leaf*(1. - .6*rib));
-    float facing = max(dot(n, -way), 0.), shine = (.03 + .30*pow(1. - facing, 5.))*leaf*(tooth.y < 0. ? .5 : 1.);
+    float facing = max(dot(n, -way), 0.), shine = (.018 + .16*pow(1. - facing, 5.))*leaf*(tooth.y < 0. ? .6 : 1.);
     light += (sky(reflect(way, n))*.4 + SUNLIGHT*sunHere*2.*pow(max(dot(n, normalize(sun - way)), 0.), 30.))*shine;
     color = vec4(light, 1.);
   }`, { thin: true, cut: `
@@ -543,18 +546,18 @@ const shadeBelow = (x, y, z, size) => { for (let i = 0; i < 140; i++) { const a 
     add(geometry, BARK, { stands: true });
     return curve.getPointAt(1);
   };
-  const crowns = [[], []];
-  const treeFern = (x, z, tall, [aside, ahead], size, kind) => {
+  const treeFern = (x, z, tall, [aside, ahead], size, crown) => {
     const y = ground(x, z) - .1, top = trunk([V(x, y, z), V(x + aside*.25, y + tall*.35, z + ahead*.3), V(x + aside*.7, y + tall*.72, z + ahead*.7), V(x + aside, y + tall, z + ahead)], (d, long) => .105*size + .10*Math.exp(-d/.5) + .03*smooth(long - .5, long, d), [7, 38], .028);
-    crowns[kind].push([top.x, top.y - .06, top.z, size, next()*6.283, .06*aside, .06*ahead]);
+    plant(fern({ fronds: 24, long: 2.45, pairs: 42, wide: .20, tooth: .017, rise: [1.25, -.05], fall: 1.15, stalk: .10, curls: 3, dead: 3, thick: .015, ...crown }), [[top.x, top.y - .06, top.z, size, next()*6.283, .06*aside, .06*ahead]]);
     shadeBelow(top.x, top.y, top.z, 1.7*size);
   };
-  treeFern(-5.6, -8.9, 3.7, [.75, .1], 1.05, 0);
-  treeFern(-10.6, -16.8, 4.9, [-.4, .2], 1.0, 1);
-  treeFern(-7.9, -12.2, 1.7, [.35, .1], .85, 1);
-  treeFern(11.8, -17.2, 4.4, [-.6, .2], 1.05, 0);
-  treeFern(15.4, -21.5, 6.0, [.3, 0], 1.1, 1);
-  crowns.forEach((spots, i) => plant(fern({ fronds: 26, long: 2.45, pairs: 32, tooth: .022, rise: [1.25, -.05], fall: 1.15, stalk: .10, curls: 5, dead: 2 + 2*i, thick: .017, hue: [.082, .175, .022] }), spots));
+  treeFern(-7.0, -11.4, 4.5, [.95, .1], .86, { hue: [.046, .098, .020] });
+  treeFern(-10.4, -14.6, 6.1, [-.3, .2], .92, { fronds: 19, rise: [1.05, -.30], fall: 1.35, dead: 5, curls: 1, hue: [.060, .098, .022] });
+  treeFern(-7.4, -10.0, 1.5, [.30, .1], .70, { fronds: 15, rise: [1.40, .35], fall: .95, dead: 1, hue: [.062, .122, .022] });
+  treeFern(-14.5, -21.0, 5.2, [.6, .2], 1.0, { fronds: 28, fall: 1.0, hue: [.038, .084, .022] });
+  treeFern(11.8, -17.2, 4.4, [-.7, .2], .95, { fronds: 21, rise: [1.15, -.20], fall: 1.30, dead: 4, hue: [.050, .100, .019] });
+  treeFern(15.0, -21.5, 6.6, [.3, 0], 1.1, { fronds: 27, fall: 1.05, dead: 2, hue: [.040, .088, .022] });
+  treeFern(13.6, -18.6, 2.3, [-.2, .1], .78, { fronds: 16, rise: [1.35, .30], fall: .90, dead: 1, hue: [.064, .120, .024] });
 
   // Cycads: stiff glossy fronds, and a cone in the middle.
   const palms = [], scales = new THREE.SphereGeometry(1, 72, 90);
@@ -588,8 +591,8 @@ const shadeBelow = (x, y, z, size) => { for (let i = 0; i < 140; i++) { const a 
     stalks.push([x, ground(x, z) - .03, z, .35 + .60*next(), undefined, .30*(next() - .5), .30*(next() - .5)]);
   }
   const lady = { fronds: 15, long: .95, pairs: 27, wide: .235, tooth: .0115, rise: [1.35, .30], fall: 1.25, stalk: .16, thick: .0065 };
-  spots.forEach((list, i) => plant(fern({ ...lady, hue: [[.080, .170, .022], [.065, .140, .020], [.100, .175, .025]][i], curls: 2 + i }), list, { parts: [0, 1] }).userData.bank = true);
-  plant(fern({ fronds: 9, joints: 9, long: .9, pairs: 13, wide: .22, tooth: .02, rise: [1.2, .2], fall: 1.1, curls: 0, thick: .006, hue: [.075, .165, .022] }), carpet, { parts: [0, 1] }).userData.bank = true;
+  spots.forEach((list, i) => plant(fern({ ...lady, hue: [[.062, .128, .020], [.046, .100, .018], [.082, .140, .024]][i], curls: 2 + i }), list, { parts: [0, 1] }).userData.bank = true);
+  plant(fern({ fronds: 9, joints: 9, long: .9, pairs: 13, wide: .22, tooth: .02, rise: [1.2, .2], fall: 1.1, curls: 0, thick: .006, hue: [.058, .122, .020] }), carpet, { parts: [0, 1] }).userData.bank = true;
   plant(horsetail(), stalks, { parts: [0, 1] }).userData.bank = true;
 }
 // Water --------------------------------------------------------------------------------------
