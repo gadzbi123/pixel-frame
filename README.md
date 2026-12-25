@@ -206,10 +206,14 @@ download each clip from its page as `~/.cache/pixel-frame/footage/<scene>.mp4`, 
 
 `build_video_loops.py` scales 4K footage down to the screen, finds the stretch
 whose end looks most like its start, and melts the one into the other. Where a
-plain crossfade would blur water and leaves, it keeps their texture. Swinging
-boats and moving sunlight cannot melt: those clips play forwards and then
-backwards. It can also take out a slight drift of the camera. The options are
-described at the top of the file. The running frame picks up each finished loop by itself.
+plain crossfade would blur water and leaves, it keeps their texture. Moving
+sunlight cannot melt: such a clip plays forwards and then backwards. A fade
+would also show fish and other animals half there, so it can change from the
+end to the start place by place instead, going round whatever moves, or morph
+the one pose into the other. It can hold a drifting camera still, stretch a
+short clip, take sensor dust off the sky, and calm the water of a time-lapse
+with a long exposure. The options are described at the top of the file. The
+running frame picks up each finished loop by itself.
 
 ## Rendered scenes
 
@@ -315,7 +319,7 @@ RGB565 (16-bit) Linux framebuffer and reads its resolution, offsets and stride.
 
 ```bash
 python3 -m unittest -v test_rendering test_video test_control test_sky  # player
-.venv-animation/bin/python -m unittest test_animation_encoder # build
+.venv-animation/bin/python -m unittest test_animation_encoder test_video_loops  # build
 ```
 
 `python3 pixel_frame.py --tty` shows an ASCII woodland in a text terminal

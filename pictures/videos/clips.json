@@ -9,13 +9,16 @@
     "look": "hqdn3d=1.5:1.5:9:9"
   },
   "reef": {
-    "title": "Akwarium morskie - zoo w Warszawie",
-    "author": "Botev",
-    "licence": "CC BY-SA 4.0",
-    "page": "https://commons.wikimedia.org/wiki/File:Akwarium_morskie_-_zoo_w_Warszawie.ogg",
-    "start": 1,
-    "end": 14.2,
-    "steady": true,
+    "title": "First records of the species Hemitaurichthys polylepis at the Chesterfield-Bellona reef complex in the Coral Sea Marine Park",
+    "author": "Dominique Pelletier (Ifremer)",
+    "licence": "CC BY 4.0",
+    "page": "https://commons.wikimedia.org/wiki/File:First_records_of_the_species_Hemitaurichthys_polylepis_at_the_Chesterfield-Bellona_reef_complex_in_the_Coral_Sea_Marine_Park_(Ifremer_00675-78693).webm",
+    "start": 0,
+    "end": 9.4,
+    "look": "scale=in_color_matrix=bt709:in_range=tv,format=gbrp,colorchannelmixer=1.05:.16:.02:0:0:.95:.02:0:0:.01:.98,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,eq=contrast=1.12:gamma=1.1:saturation=1.06",
+    "cut": true,
+    "fade": 4,
+    "stretch": 1.4,
     "weather": "own"
   },
   "tornado": {
@@ -107,22 +110,32 @@
     "steady": true
   },
   "harbour": {
-    "title": "A lot of sailboats of a port",
+    "title": "Port at sunset",
     "author": "Mixkit",
     "licence": "Mixkit Stock Video Free License",
-    "page": "https://mixkit.co/free-stock-video/a-lot-of-sailboats-of-a-port-4378/",
-    "start": 4.2,
-    "end": 9.95,
-    "back": "turn"
+    "page": "https://mixkit.co/free-stock-video/port-at-sunset-4317/",
+    "start": 0.2,
+    "end": 11.3,
+    "dust": true,
+    "exposure": {
+      "frames": 31,
+      "below": 380
+    },
+    "fade": 4,
+    "stretch": 1.35,
+    "seconds": 10
   },
   "jungle": {
-    "title": "Lush green mountains beneath misty skies",
+    "title": "Raining in a cloud forest full of tall trees",
     "author": "Mixkit",
     "licence": "Mixkit Stock Video Free License",
-    "page": "https://mixkit.co/free-stock-video/lush-green-mountains-beneath-misty-skies-100409/",
-    "start": 0.5,
-    "end": 29,
-    "fade": 3
+    "page": "https://mixkit.co/free-stock-video/raining-in-a-cloud-forest-full-of-tall-trees-22728/",
+    "start": 0.1,
+    "end": 11.4,
+    "fade": 2,
+    "steady": 1.08,
+    "look": "scale=in_color_matrix=bt709:in_range=tv,format=gbrp,curves=all='0/0 .04/.035 .12/.24 .25/.55 .45/.84 1/1',colorchannelmixer=1.14:.04:0:0:.04:1.04:0:0:0:.09:.80,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,eq=saturation=1.55",
+    "weather": "own"
   },
   "desert": {
     "title": "Dunes in the Sahara desert",
@@ -145,15 +158,16 @@
     "fade": 3
   },
   "giraffes": {
-    "title": "Nairobi National Park (August 2025) Giraffe eating",
-    "author": "Addshore",
+    "title": "Giraffe in Malawi - 2018 Aug",
+    "author": "Nesnad",
     "licence": "CC BY-SA 4.0",
-    "page": "https://commons.wikimedia.org/wiki/File:Nairobi_National_Park_(August_2025)_Giraffe_eating.webm",
-    "start": 27,
-    "end": 32.1,
-    "crop": "3532:1988:150:0",
-    "look": "eq=contrast=1.12:saturation=1.15:gamma=.95",
-    "steady": true,
-    "back": "turn"
+    "page": "https://commons.wikimedia.org/wiki/File:Giraffe_in_Malawi_-_2018_Aug.webm",
+    "start": 10.92,
+    "end": 16.1,
+    "look": "eq=contrast=1.08:saturation=1.22:gamma=1.04:gamma_r=1.04:gamma_b=.97",
+    "steady": 1.19,
+    "stretch": 1.8,
+    "fade": 1.3,
+    "morph": true
   }
 }
