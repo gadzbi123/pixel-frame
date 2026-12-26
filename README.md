@@ -105,6 +105,7 @@ night, the weather, "next", "stay", "back to normal" and "paint ...", in English
 sudo ./install-ears.sh                                # once; gets about 110 MB of models
 sudo systemctl stop pixel-frame-ears                  # then, to try the distances:
 .venv-ears/bin/python ears.py --test 1 2 3 5          # five calls from each, in metres
+.venv-ears/bin/python ears.py --test 1 3 --rooms "wardrobe closed" "wardrobe open"  # for each state of the room
 sudo systemctl start pixel-frame-ears
 journalctl -fu pixel-frame-ears                       # what it was called for
 ```
@@ -113,6 +114,7 @@ All listening is done on the Pi. The service may write no file and reach no
 network, so what it hears is neither kept nor sent. Only a request to paint
 leaves the Pi, as words, because Codex paints it. If a request is not clear, the
 frame says so and does nothing. Without a microphone the service waits for one.
+If `lsusb` does not list a webcam that is plugged in, unplug it and plug it in again.
 
 The net that knows the call, `call.npz`, is not in this repository: it learned
 from [sounds](https://huggingface.co/datasets/davidscripka/openwakeword_features)
@@ -223,8 +225,8 @@ play as a loop, at up to 30 a second.
 ## Filmed scenes
 
 `pictures/videos/clips.json` lists the footage for each scene: its title, author,
-licence and page, and the stretch to use. The licences allow using the clips, not
-passing them on, so the files stay out of the repository. To make the loops,
+licence and page, and the stretch to use. Not every licence allows passing the clips
+on, so the files stay out of the repository. To make the loops,
 download each clip from its page as `~/.cache/pixel-frame/footage/<scene>.mp4`, then:
 
 ```bash

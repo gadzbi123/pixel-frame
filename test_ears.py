@@ -1,5 +1,7 @@
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -166,6 +168,30 @@ class EarsTests(unittest.TestCase):
         self.answer = ""
         self.run_for(14)
         self.assertEqual((len(self.calls), self.silences), (2, 1))
+
+
+class DistanceTests(unittest.TestCase):
+    def test_calls_are_counted_for_each_place_and_state_of_the_room(self):
+        """The user calls where the frame says so; the call from 3 m with the wardrobe open is lost once, and one is heard twice."""
+        words, output = [], io.StringIO()
+
+        class Fake(ears.Ears):
+            def __init__(self, reader, called, asked):
+                self.called, self.asked, self.line = called, asked, None
+
+            def hear(self, sound):
+                if self.line != words[-1]:
+                    self.line = words[-1]
+                    if "wardrobe open, 3 m, 1 of 2" not in self.line:
+                        for _ in range(2 if "1 of 2" in self.line else 1):
+                            self.called(0.)
+                        self.asked("show the giraffes", "written")
+        silence = (np.zeros(ears.STEP, np.float32) for _ in iter(int, 1))
+        with patch.multiple(ears, Ears=Fake, Reader=FakeReader, sound=lambda: silence, scenes_now=lambda: SCENES,
+                            tell=lambda text, seconds: words.append(text)), redirect_stdout(output):
+            ears.test([1, 3], 2, ["wardrobe closed", "wardrobe open"])
+        self.assertEqual(words[-1], "wardrobe closed: 1 m 2 of 2, 3 m 2 of 2 · wardrobe open: 1 m 2 of 2, 3 m 1 of 2")
+        self.assertEqual(output.getvalue().count("MISSED"), 1)
 
 
 class MicrophoneTests(unittest.TestCase):

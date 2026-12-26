@@ -13,7 +13,8 @@ no sound is kept and none is sent anywhere. It works in steps, each only after t
 A request that fits none of them is not passed on, so talk after a false alarm goes nowhere.
 
   ears.py                    listen, and send the requests to the frame
-  ears.py --test 1 2 3 5     call it five times from each of these distances, and see how many it hears
+  ears.py --test 1 2 3 5     call it five times from each of these distances, and see how many it hears;
+                             --rooms "wardrobe closed" "wardrobe open" does it once for each
   ears.py --fetch            get the models once, about 110 MB
 """
 
@@ -497,43 +498,51 @@ def serve() -> None:
         ears.hear(piece)
 
 
-def test(distances: list[float], calls: int) -> None:
+def test(distances: list[float], calls: int, rooms: list[str]) -> None:
     """Have the user call from each distance, with the instructions on the frame, and count."""
     results = []
     reader = Reader()
     reader.learn(scenes_now() or ("harbour", "giraffes"))
     steps = (piece for piece in sound() if piece is not None)
-    for distance in distances:
-        got: list[float] = []
-        read: list[str] = []
-        ears = Ears(reader, got.append, lambda text, written: read.append(text or f"? {written}"))
-        tell(f"Stand {distance:g} m from the microphone. The test begins in 10 seconds.", 10)
-        print(f"stand at {distance:g} m", flush=True)
-        for _ in range(round(10*RATE/STEP)):
-            next(steps)
-        for call in range(1, calls + 1):
-            before, best, loud = len(got), -9., 0.
-            tell(f'{distance:g} m, {call} of {calls}: say "Hello Jarvis, show giraffes"', 8)
-            for _ in range(round(8*RATE/STEP)):
-                piece = next(steps)
-                ears.hear(piece)
-                loud = max(loud, float(np.sqrt(np.mean(piece**2))))
-            print(f"  {call}: {'heard' if len(got) > before else 'MISSED'}, loudness {20*np.log10(loud + 1e-6):.0f} dB, "
-                  f"request: {read[-1] if len(read) else '-'}", flush=True)
-        results.append(f"{distance:g} m: {min(len(got), calls)} of {calls}")
-    print("\n".join(results), flush=True)
-    tell(" · ".join(results), 30)
+    for room in rooms:
+        counts = []
+        for distance in distances:
+            got: list[float] = []
+            read: list[str] = []
+            ears = Ears(reader, got.append, lambda text, written: read.append(text or f"? {written}"))
+            place = f"{room}, {distance:g} m" if room else f"{distance:g} m"
+            tell(f"{place}: stand there please. The first call is in 10 seconds.", 10)
+            print(place, flush=True)
+            for _ in range(round(10*RATE/STEP)):
+                next(steps)
+            heard = 0
+            for call in range(1, calls + 1):
+                before, asked, loud = len(got), len(read), 0.
+                tell(f'{place}, {call} of {calls}: say "Hello Jarvis, show giraffes"', 8)
+                for _ in range(round(8*RATE/STEP)):
+                    piece = next(steps)
+                    ears.hear(piece)
+                    loud = max(loud, float(np.sqrt(np.mean(piece**2))))
+                heard += len(got) > before
+                print(f"  {call}: {'heard' if len(got) > before else 'MISSED'}, loudness {20*np.log10(loud + 1e-6):.0f} dB, "
+                      f"request: {' | '.join(read[asked:]) or '-'}", flush=True)
+            counts.append(f"{distance:g} m {heard} of {calls}")
+        results.append(f"{room}: {', '.join(counts)}" if room else ", ".join(counts))
+        print(results[-1], flush=True)
+    tell(" · ".join(results), 45)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Listen for "Hello Jarvis" and pass requests on to the frame.')
     parser.add_argument("--test", type=float, nargs="+", metavar="METRES", help="count the calls heard from these distances")
     parser.add_argument("--calls", type=int, default=5, help="calls from each distance in a test (default: 5)")
+    parser.add_argument("--rooms", nargs="+", default=[""], metavar="STATE",
+                        help='do the test once for each state of the room, such as "wardrobe closed" "wardrobe open"')
     parser.add_argument("--fetch", action="store_true", help="get the models, then stop")
     parser.add_argument("--frame", default=FRAME, help=f"where the frame listens (default: {FRAME})")
     arguments = parser.parse_args()
     FRAME = arguments.frame
     try:
-        fetch() if arguments.fetch else test(arguments.test, arguments.calls) if arguments.test else serve()
+        fetch() if arguments.fetch else test(arguments.test, arguments.calls, arguments.rooms) if arguments.test else serve()
     except KeyboardInterrupt:
         sys.exit(130)
