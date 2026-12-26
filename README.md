@@ -111,7 +111,8 @@ journalctl -fu pixel-frame-ears                       # what it was called for
 ```
 
 All listening is done on the Pi. The service may write no file and reach no
-network, so what it hears is neither kept nor sent. Only a request to paint
+network, so what it hears is neither kept nor sent. (Only `--test` can keep the sound, in a
+folder that you name with `--keep`.) Only a request to paint
 leaves the Pi, as words, because Codex paints it. If a request is not clear, the
 frame says so and does nothing. Without a microphone the service waits for one.
 If `lsusb` does not list a webcam that is plugged in, unplug it and plug it in again.

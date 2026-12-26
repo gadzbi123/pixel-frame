@@ -144,6 +144,17 @@ class EarsTests(unittest.TestCase):
         self.run_for(4)
         self.assertEqual([text for text, _ in self.asks], ["next"])
 
+    def test_a_breath_after_the_call_does_not_end_the_request(self):
+        """ "Hello Jarvis", a false start, a second of silence, and then the request."""
+        self.call_at(3)
+        self.speech, self.answer = ((2, 3.4), (4.6, 4.7)), ""
+        self.run_for(6)
+        self.assertEqual((self.asks, self.silences), ([], 0))
+        self.speech, self.answer = ((6, 7),), "next"
+        self.run_for(4)
+        self.assertEqual([text for text, _ in self.asks], ["next"])
+        self.assertLess(len(self.reads), 6)  # reading takes a while, so not at every step
+
     def test_the_call_alone_is_given_up_quietly(self):
         self.call_at(3)
         self.answer = ""
@@ -161,7 +172,7 @@ class EarsTests(unittest.TestCase):
         self.speech, self.answer = ((0, 99),), ""
         self.run_for(12)
         self.assertEqual([text for text, _ in self.asks], [""])
-        self.assertLess(self.asks[0][1], 9)
+        self.assertLess(self.asks[0][1], 11)
 
     def test_a_second_call_begins_again(self):
         self.call_at(3, 6)
@@ -176,7 +187,7 @@ class DistanceTests(unittest.TestCase):
         words, output = [], io.StringIO()
 
         class Fake(ears.Ears):
-            def __init__(self, reader, called, asked):
+            def __init__(self, reader, called, asked, nothing):
                 self.called, self.asked, self.line = called, asked, None
 
             def hear(self, sound):
@@ -189,7 +200,7 @@ class DistanceTests(unittest.TestCase):
         silence = (np.zeros(ears.STEP, np.float32) for _ in iter(int, 1))
         with patch.multiple(ears, Ears=Fake, Reader=FakeReader, sound=lambda: silence, scenes_now=lambda: SCENES,
                             tell=lambda text, seconds: words.append(text)), redirect_stdout(output):
-            ears.test([1, 3], 2, ["wardrobe closed", "wardrobe open"])
+            ears.test([1, 3], 2, ["wardrobe closed", "wardrobe open"], None)
         self.assertEqual(words[-1], "wardrobe closed: 1 m 2 of 2, 3 m 2 of 2 · wardrobe open: 1 m 2 of 2, 3 m 1 of 2")
         self.assertEqual(output.getvalue().count("MISSED"), 1)
 

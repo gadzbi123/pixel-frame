@@ -343,8 +343,9 @@ class Ears:
     """Follows the sound, 80 ms at a time: waits for the call, then for the end of the request."""
     PATIENCE = 5.      # seconds for the request to begin
     PAUSE = .7         # this much silence ends it
-    LOOKS = 2.4, 3.6   # in a room in which it is never quiet, see after this long whether a request is in already
-    LONGEST = 5.       # and after this long it is over
+    ENOUGH = .6        # seconds of speech that may be a request; less is the end of the call, or a false start
+    LOOKS = 2.4, 3.6, 5.  # in a room in which it is never quiet, see after this long whether a request is in already
+    LONGEST = 7.       # and after this long it is over
     BEFORE, AFTER = 21, 2  # steps of sound around the moment of the call that the reader looks at
 
     def __init__(self, reader: Reader, called=lambda fit: None, asked=lambda text, written: None,
@@ -374,7 +375,7 @@ class Ears:
                 self.deaf = round((.4 if fit < Reader.CALLED else 1.7)*RATE/STEP)  # "giraffes" can sound like it
                 if fit >= Reader.CALLED:
                     self.spoken = self.silent = self.waited = 0.
-                    self.looks = 0
+                    self.looks, self.fresh = 0, True
                     self.request = heard[-self.BEFORE - since:-since]  # the call itself helps to read the request
                     self.pauses.forget()
                     self.called(fit)
@@ -390,17 +391,19 @@ class Ears:
         self.waited += STEP/RATE
         for sure in self.pauses.hear(sound):
             if sure > .5:
-                self.spoken, self.silent = self.spoken + Pauses.PIECE/RATE, 0.
+                self.spoken, self.silent, self.fresh = self.spoken + Pauses.PIECE/RATE, 0., True
             else:
                 self.silent += Pauses.PIECE/RATE
-        over = self.waited >= (self.LONGEST if self.spoken >= .2 else self.PATIENCE)
-        quiet = self.silent >= self.PAUSE and (self.looks == 0 or self.spoken >= .2)
-        look = self.looks < len(self.LOOKS) and self.waited >= self.LOOKS[self.looks] and self.spoken >= .2
-        if not (over or quiet or look):
+        pause = self.silent >= self.PAUSE
+        over = self.waited >= (self.PATIENCE if pause else self.LONGEST)
+        look = self.looks < len(self.LOOKS) and self.waited >= self.LOOKS[self.looks]
+        if look:
+            self.looks += 1
+        if not (over or self.fresh and (pause or look and self.spoken >= .2)):
             return
-        self.looks += 1
+        self.fresh = False
         text, written = self.reader.read(np.concatenate(self.request))
-        if text or over or (quiet and self.spoken >= .2):
+        if text or over or (pause and self.spoken >= self.ENOUGH):
             self.request = None
             if text or self.spoken >= .2:
                 self.asked(text, written)
@@ -498,7 +501,7 @@ def serve() -> None:
         ears.hear(piece)
 
 
-def test(distances: list[float], calls: int, rooms: list[str]) -> None:
+def test(distances: list[float], calls: int, rooms: list[str], keep: Path | None) -> None:
     """Have the user call from each distance, with the instructions on the frame, and count."""
     results = []
     reader = Reader()
@@ -509,7 +512,9 @@ def test(distances: list[float], calls: int, rooms: list[str]) -> None:
         for distance in distances:
             got: list[float] = []
             read: list[str] = []
-            ears = Ears(reader, got.append, lambda text, written: read.append(text or f"? {written}"))
+            kept: list[np.ndarray] = []
+            ears = Ears(reader, got.append, lambda text, written: read.append(text or f"? {written}"),
+                        lambda: read.append("nothing said after the call"))
             place = f"{room}, {distance:g} m" if room else f"{distance:g} m"
             tell(f"{place}: stand there please. The first call is in 10 seconds.", 10)
             print(place, flush=True)
@@ -522,10 +527,15 @@ def test(distances: list[float], calls: int, rooms: list[str]) -> None:
                 for _ in range(round(8*RATE/STEP)):
                     piece = next(steps)
                     ears.hear(piece)
+                    if keep:
+                        kept.append(piece)
                     loud = max(loud, float(np.sqrt(np.mean(piece**2))))
                 heard += len(got) > before
                 print(f"  {call}: {'heard' if len(got) > before else 'MISSED'}, loudness {20*np.log10(loud + 1e-6):.0f} dB, "
                       f"request: {' | '.join(read[asked:]) or '-'}", flush=True)
+            if keep:
+                keep.mkdir(mode=0o700, parents=True, exist_ok=True)
+                np.save(keep/f"{time.strftime('%d-%H%M%S')} {place}.npy", np.concatenate(kept))
             counts.append(f"{distance:g} m {heard} of {calls}")
         results.append(f"{room}: {', '.join(counts)}" if room else ", ".join(counts))
         print(results[-1], flush=True)
@@ -538,11 +548,12 @@ if __name__ == "__main__":
     parser.add_argument("--calls", type=int, default=5, help="calls from each distance in a test (default: 5)")
     parser.add_argument("--rooms", nargs="+", default=[""], metavar="STATE",
                         help='do the test once for each state of the room, such as "wardrobe closed" "wardrobe open"')
+    parser.add_argument("--keep", type=Path, metavar="FOLDER", help="keep the sound of the test there, to tune the listening to a voice")
     parser.add_argument("--fetch", action="store_true", help="get the models, then stop")
     parser.add_argument("--frame", default=FRAME, help=f"where the frame listens (default: {FRAME})")
     arguments = parser.parse_args()
     FRAME = arguments.frame
     try:
-        fetch() if arguments.fetch else test(arguments.test, arguments.calls, arguments.rooms) if arguments.test else serve()
+        fetch() if arguments.fetch else test(arguments.test, arguments.calls, arguments.rooms, arguments.keep) if arguments.test else serve()
     except KeyboardInterrupt:
         sys.exit(130)
