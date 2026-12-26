@@ -845,6 +845,23 @@ class MoonTests(unittest.TestCase):
         self.assertGreater(right, 4*left)
         self.assertGreater(left, 0)  # earthshine
 
+    def test_the_moon_is_the_same_with_and_without_the_c_helper(self):
+        """Near an edge too, and with something passing in front."""
+        rng = np.random.default_rng(1)
+        sky = rng.integers(0, 5, (300, 400), np.uint16)*0x0841
+        frame, first = sky.copy(), sky.copy()
+        frame[80:120, 60:90] = 0xFFFF  # a balloon
+        for spot in ((75, 100), (3, 290), (201, 151)):
+            pictures = []
+            for helper in (fastpixels._C, None):
+                image = frame.copy()
+                with patch.object(fastpixels, "_C", helper):
+                    pf.draw_moon(image, spot, self.moon(30, phase=40), .8, frame, first)
+                self.assertFalse((image == frame).all())
+                self.assertTrue((image[80:120, 60:90] == 0xFFFF).all())
+                pictures.append(image)
+            self.assertLess((pictures[0] != pictures[1]).mean(), 1e-4)
+
     def test_the_moon_shows_on_a_clear_night_only(self):
         frames = np.full((1, 1080, 1920), colour565(WeatherTests.SKY), np.uint16)
         sky = np.zeros((1080, 1920), bool)

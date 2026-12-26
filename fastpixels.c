@@ -1,5 +1,6 @@
 /* The per-pixel work of a full-screen video, for fastpixels.py. RGB565 pixels throughout. */
 #include <stdint.h>
+#include <stdlib.h>
 
 /* Light a picture: four tables of 65536 colours, one per cell of a 2x2 dither. */
 void light(const uint16_t *source, uint16_t *image, const uint16_t *tables, long width, long height)
@@ -40,6 +41,36 @@ void blend(const uint16_t *first, const uint16_t *second, uint16_t *image, long 
         uint32_t b = (second[i] | (uint32_t)second[i] << 16) & 0x07E0F81F;
         uint32_t c = ((a*(32 - share) + b*share) >> 5) & 0x07E0F81F;
         image[i] = (uint16_t)(c | c >> 16);
+    }
+}
+
+static inline uint32_t within(float level, float most)
+{
+    return level <= 0 ? 0 : level >= most ? (uint32_t)most : (uint32_t)level;
+}
+
+/* Lay a light over a part of a picture: each colour level becomes level*keep + add. The layer holds keep and
+   the three to add for each pixel. Where the scene's frame differs from its first by more than a couple of
+   levels, something is passing in front, and the pixel stays. */
+void overlay(uint16_t *image, const uint16_t *frame, const uint16_t *first, const float *layer,
+             long stride, long width, long height)
+{
+    for (long y = 0; y < height; y++, image += stride, layer += 4*width) {
+        for (long x = 0; x < width; x++) {
+            const float *light = layer + 4*x;
+            uint32_t v = image[x];
+            if (light[0] == 1)
+                continue;
+            if (frame) {
+                int32_t a = frame[y*stride + x], b = first[y*stride + x];
+                if (labs((a >> 11) - (b >> 11)) > 2 || labs((a >> 5 & 63) - (b >> 5 & 63)) > 4
+                    || labs((a & 31) - (b & 31)) > 2)
+                    continue;
+            }
+            image[x] = (uint16_t)(within((v >> 11)*light[0] + light[1], 31) << 11
+                                  | within((v >> 5 & 63)*light[0] + light[2], 63) << 5
+                                  | within((v & 31)*light[0] + light[3], 31));
+        }
     }
 }
 

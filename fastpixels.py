@@ -53,6 +53,7 @@ def compiled() -> ctypes.CDLL | None:
     for name, kinds in (("light", [pointer]*3 + [number]*2),
                         ("stamp", [pointer, number, number, pointer, pointer, number, pointer, pointer, number, pointer]),
                         ("blend", [pointer]*3 + [number, ctypes.c_uint32]),
+                        ("overlay", [pointer]*4 + [number]*3),
                         ("pack", [pointer]*3 + [number]*2),
                         ("pack_video", [pointer]*3 + [number]*2 + [pointer])):
         getattr(loaded, name).argtypes, getattr(loaded, name).restype = kinds, None
@@ -142,3 +143,26 @@ def blend(first: np.ndarray, second: np.ndarray, amount: float) -> np.ndarray:
     a, b = (a | a << 16) & 0x07E0F81F, (b | b << 16) & 0x07E0F81F
     mixed = (a*np.uint32(32 - share) + b*np.uint32(share)) >> 5 & 0x07E0F81F
     return (mixed | mixed >> 16).astype(np.uint16)
+
+
+def overlay(image: np.ndarray, top: int, left: int, layer: np.ndarray, frame: np.ndarray | None = None,
+            first: np.ndarray | None = None) -> None:
+    """Lay a light over a part of a picture, in the picture itself: each colour level becomes level*keep + add.
+
+    The layer is (height, width, 4) floats: keep, and what to add to red, green and blue, in RGB565 levels.
+    Given the scene's frame and its first one, whatever passes in front of the light stays as it is."""
+    height, width = layer.shape[:2]
+    area = np.s_[top:top + height, left:left + width]
+    pictures = [image] if frame is None else [image, frame, first]
+    if _C and layer.dtype == np.float32 and all(picture.flags.c_contiguous for picture in (*pictures, layer)):
+        places = [picture.ctypes.data + (top*image.shape[1] + left)*2 for picture in pictures] + [None, None]
+        _C.overlay(*places[:3], layer.ctypes.data, image.shape[1], width, height)
+        return
+    levels = [(picture[area] >> shift & most).astype(np.int32) for picture in pictures
+              for shift, most in ((11, 31), (5, 63), (0, 31))]
+    covered = layer[..., 0] != 1
+    for now, then, slack in zip(levels[3:6], levels[6:], (2, 4, 2)):
+        covered &= np.abs(now - then) <= slack
+    red, green, blue = (np.clip(level*layer[..., 0] + layer[..., i + 1], 0, most).astype(np.uint16)
+                        for i, (level, most) in enumerate(zip(levels, (31, 63, 31))))
+    image[area] = np.where(covered, red << 11 | green << 5 | blue, image[area])

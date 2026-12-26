@@ -215,6 +215,7 @@ class Sky:
 
     EASE = 90  # seconds for weather to come on or clear
     PROMPT = 2  # and when somebody asked for it
+    STILL = 15  # seconds between looks at where the moon is
 
     def __init__(self, place: tuple[float, float] | None = None, weather: Weather | None = None):
         self.place = place
@@ -223,9 +224,14 @@ class Sky:
         self.shown, self.updated = self.target, None
         self.asked: Weather | None = None  # shown instead of the report
         self.prompt = False
+        self.risen: tuple[float | None, Moon | None] = None, None
 
     def moon(self, when: float) -> Moon | None:
-        return moon_at(when, self.place) if self.place else None
+        """The moon, which moves less than a pixel in STILL seconds, so it is worked out only that often."""
+        step = when//self.STILL
+        if self.place and self.risen[0] != step:
+            self.risen = step, moon_at(step*self.STILL, self.place)
+        return self.risen[1]
 
     def ask(self, weather: Weather | None) -> None:
         """Show this weather until asked again; None is the report once more."""

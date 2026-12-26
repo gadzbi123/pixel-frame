@@ -737,28 +737,38 @@ def moon_spot(sky: np.ndarray, moon: Moon, room: np.ndarray | None = None) -> tu
     return int(xs[nearest]), int(ys[nearest])
 
 
+_LAYERS: dict[tuple, np.ndarray] = {}
+
+
+def moon_layer(moon: Moon, strength: float, cells: tuple[int, int], patch: tuple[slice, slice]) -> np.ndarray:
+    """The disc and its halo as a layer for fastpixels.overlay: the same for minutes, and drawn many times a second.
+
+    Dithered like the night sky, so that the halo does not band."""
+    key = (round(moon.phase), round(moon.bright_side/2), strength, cells, *(side.indices(1000)[:2] for side in patch))
+    if key not in _LAYERS:
+        _LAYERS.clear()
+        colour, cover, halo = (part[patch] for part in moon_disc(moon.phase, moon.bright_side))
+        halo, cover = (halo*strength)[..., None], (cover*strength)[..., None]
+        rows, columns = np.ogrid[cells[0]:cells[0] + cover.shape[0], cells[1]:cells[1] + cover.shape[1]]
+        dither = np.array(DITHER)[(fastpixels.bayer(2)[rows % 2, columns % 2])][..., None]
+        add = (HALO*halo*(1 - cover) + colour*cover)*(_LEVELS/255) + .5 + dither
+        _LAYERS[key] = np.concatenate([(1 - halo)*(1 - cover), add], axis=2).astype(np.float32)
+    return _LAYERS[key]
+
+
 def draw_moon(image: np.ndarray, spot: tuple[int, int], moon: Moon, strength: float,
               frame: np.ndarray | None = None, first: np.ndarray | None = None) -> None:
     """Draw the moon into an RGB565 picture.
 
     Given the loop's current and first frames, it hides behind whatever
     passes in front of it, such as balloons and birds."""
-    colour, cover, halo = moon_disc(moon.phase, moon.bright_side)
-    half = cover.shape[0]//2
+    half = 3*MOON_RADIUS
     x, y = spot
     top, left = max(0, y - half), max(0, x - half)
     bottom, right = min(image.shape[0], y + half + 1), min(image.shape[1], x + half + 1)
     patch = (slice(top - y + half, bottom - y + half), slice(left - x + half, right - x + half))
-    area = image[top:bottom, left:right]
-    behind = _RGB8[area]
-    mixed = behind + (HALO - behind)*(halo[patch]*strength)[..., None]
-    amount = (cover[patch]*strength)[..., None]
-    mixed += (colour[patch] - mixed)*amount
-    if frame is not None and first is not None:
-        passing = ~same_colour565(frame[top:bottom, left:right], first[top:bottom, left:right])
-        mixed = np.where(passing[..., None], behind, mixed)
-    cells = np.array(DITHER, np.float32)[tiled(2, image.shape)[top:bottom, left:right]]
-    area[:] = to565(mixed, cells)  # dithered like the night sky, so the halo does not band
+    layer = moon_layer(moon, round(strength, 3), (top % 2, left % 2), patch)
+    fastpixels.overlay(image, top, left, layer, frame, first)
 
 
 def lightning(seconds: float) -> float:
@@ -927,6 +937,7 @@ class Loop:
             rows, columns = np.divmod(self.glow, self.frames.shape[2])
             self.glow_cell = rows % 2*2 + columns % 2
         self.room = None  # moon_room(sky), worked out on the first night
+        self.spot = None  # the moon and its place in the picture, for as long as it stands there
 
     def frame_at(self, seconds: float) -> int:
         return bisect.bisect_right(self.ends, int(seconds*1000) % self.ends[-1])
@@ -989,8 +1000,9 @@ class Loop:
         if moon is not None and self.sky is not None and self.moonlit and shows > .02:
             if self.room is None:
                 self.room = moon_room(self.sky)
-            spot = moon_spot(self.sky, moon, self.room)
-            if spot is not None:
+            if self.spot is None or self.spot[0] != moon:
+                self.spot = moon, moon_spot(self.sky, moon, self.room)
+            if (spot := self.spot[1]) is not None:
                 draw_moon(image, spot, moon, shows, source, self.frames[0])
         return image
 
