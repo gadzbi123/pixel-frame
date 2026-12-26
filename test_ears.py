@@ -101,8 +101,11 @@ class EarsTests(unittest.TestCase):
             def read(self, sound):
                 test.reads.append(len(sound)/ears.RATE)
                 return test.answer, "written"
+        class Steady:
+            quiet = False
+            out_of = lambda self, sound: sound
         self.answer = "next"
-        for name, fake in (("Call", Call), ("Pauses", Pauses)):
+        for name, fake in (("Call", Call), ("Pauses", Pauses), ("Steady", Steady)):
             patch.object(ears, name, fake).start()
         self.addCleanup(patch.stopall)
         self.ears = ears.Ears(Reader(), self.calls.append, lambda text, _: self.asks.append((text, self.now*self.STEP)),
@@ -179,6 +182,47 @@ class EarsTests(unittest.TestCase):
         self.answer = ""
         self.run_for(14)
         self.assertEqual((len(self.calls), self.silences), (2, 1))
+
+
+class SleepTests(unittest.TestCase):
+    def test_the_net_sleeps_in_silence_and_then_hears_what_it_missed(self):
+        heard, now = [], [0]
+
+        class Call:
+            LIMIT = 0.
+            forget = lambda _: None
+
+            def hear(self, sound):
+                heard.append(int(sound[0]))
+                return 5. if 97 <= sound[0] <= 99 else -9.  # the call is over just before the first loud step
+
+        class Steady:
+            quiet = property(lambda _: now[0] != 100)
+            out_of = lambda self, sound: sound
+
+        class Reader:
+            called = lambda _, sound: 0.
+        calls = []
+        with patch.multiple(ears, Call=Call, Steady=Steady, Pauses=lambda: type("P", (), {"forget": lambda _: None, "hear": lambda *_: []})()):
+            listener = ears.Ears(Reader(), lambda fit: calls.append(now[0]))
+            for now[0] in range(101):
+                listener.hear(np.full(ears.STEP, now[0], np.float32))
+        awake = ears.Ears.AWAKE
+        self.assertEqual(heard, [*range(awake), *range(100 - awake, 101)])
+        self.assertEqual(calls, [100])
+
+    def test_a_voice_is_not_quiet_and_the_noise_is(self):
+        steady, rng = ears.Steady(), np.random.default_rng(2)
+        quiet = []
+        for step in range(200):
+            sound = rng.standard_normal(ears.STEP)*.002
+            if step >= 190:
+                sound += .003*np.sin(2*np.pi*500*np.arange(ears.STEP)/ears.RATE)
+            steady.out_of(sound.astype(np.float32))
+            quiet.append(steady.quiet)
+        self.assertEqual(sum(quiet[:100]), 0)  # it has to know the noise first
+        self.assertGreater(sum(quiet[130:190]), 58)
+        self.assertEqual(sum(quiet[191:]), 0)
 
 
 class SteadyTests(unittest.TestCase):

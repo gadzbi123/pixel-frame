@@ -4,7 +4,8 @@ Runs beside the frame, as a service of its own, and does all its listening on th
 no sound is kept and none is sent anywhere. (Only --test keeps it, and only with --keep.)
 It works in steps, each only after the one before:
 
-  Steady    takes out the noise that never changes, such as the hum of a fan
+  Steady    takes out the noise that never changes, such as the hum of a fan. While there is nothing else,
+            the rest sleeps, and then hears the last two seconds again
   Call      a small net that listens all the time for "Hello Jarvis" and knows nothing else. It is eager:
             it misses few calls, but also takes other words for one, dozens of times in an hour of talk
   Reader    a speech recogniser, which has the last word on whether that was the call
@@ -352,6 +353,8 @@ class Steady:
     LEAST = .3         # what stays of a tone that is only noise
     BELOW = 150.       # no voice needs what lies under this
     GAIN = 4.          # far voices are faint
+    HEARD = 1.8        # a sound is something else than the noise if it is this much stronger, 2.5 dB,
+    SPEECH = slice(8, 100)  # between these tones, 250 to 3100 Hz
 
     def __init__(self):
         self.window = np.sqrt(np.hanning(self.WINDOW + 1)[:-1]).astype(np.float32)
@@ -361,6 +364,7 @@ class Steady:
         self.before = np.zeros(self.WINDOW - self.HOP, np.float32)
         self.loud = np.zeros((4, len(self.gain)), np.float32)
         self.rest = np.zeros(self.WINDOW - self.HOP, np.float32)
+        self.noise, self.steps, self.quiet = self.loud[0], 0, False  # quiet: the last piece was only noise
 
     def out_of(self, sound: np.ndarray) -> np.ndarray:
         sound = np.concatenate([self.before, sound])
@@ -369,8 +373,13 @@ class Steady:
         loud = np.concatenate([self.loud, np.abs(waves)**2])
         self.loud = loud[-4:]
         self.past.append(loud[4:].mean(0))
+        if self.steps % 6 == 0 or self.steps < 25:  # twice a second is enough, but not at the start
+            self.noise = np.median(self.past, axis=0)
+        self.steps += 1
         smooth = np.lib.stride_tricks.sliding_window_view(loud, 5, axis=0).mean(-1)
-        voice = np.maximum(1 - np.median(self.past, axis=0)/(smooth + 1e-12), self.LEAST**2)**.5
+        voice = np.maximum(1 - self.noise/(smooth + 1e-12), self.LEAST**2)**.5
+        self.quiet = (len(self.past) == self.past.maxlen  # it knows the noise by now
+                      and bool(self.past[-1][self.SPEECH].sum() < self.HEARD*self.noise[self.SPEECH].sum()))
         clean = np.zeros(len(sound), np.float32)
         clean[:len(self.rest)] = self.rest
         for i, wave in enumerate(np.fft.irfft(waves*voice*self.gain)*self.window):
@@ -387,6 +396,7 @@ class Ears:
     LOOKS = 2.4, 3.6, 5.  # in a room in which it is never quiet, see after this long whether a request is in already
     LONGEST = 7.       # and after this long it is over
     BEFORE, AFTER = 21, 2  # steps of sound around the moment of the call that the reader looks at
+    AWAKE = 25         # steps without a sound before the call's net sleeps; it looks back this far too
 
     def __init__(self, reader: Reader, called=lambda fit: None, asked=lambda text, written: None,
                  nothing=lambda: None):
@@ -396,6 +406,8 @@ class Ears:
 
     def forget(self) -> None:
         self.recent = deque(maxlen=self.BEFORE + 8)
+        self.silence = 0  # steps without a sound
+        self.missed: deque = deque()  # what the call's net has slept through
         self.scores: list[float] = []  # since the net thought it heard the call
         self.request: list[np.ndarray] | None = None
         self.deaf = 0  # steps for which one call is not taken for two
@@ -403,6 +415,17 @@ class Ears:
 
     def hear(self, sound: np.ndarray) -> None:
         sound = self.steady.out_of(sound)
+        self.silence = self.silence + 1 if self.steady.quiet else 0
+        self.missed.append(sound)
+        if self.silence > self.AWAKE and self.request is None and not self.scores:
+            if len(self.missed) > self.AWAKE:
+                self.recent.append(self.missed.popleft())
+            return
+        while self.missed:
+            self.listen(self.missed.popleft())
+
+    def listen(self, sound: np.ndarray) -> None:
+        """One step for the net that knows the call, or for the request after it."""
         score = self.call.hear(sound)
         self.recent.append(sound)
         self.deaf = max(0, self.deaf - 1)
