@@ -181,6 +181,21 @@ class EarsTests(unittest.TestCase):
         self.assertEqual((len(self.calls), self.silences), (2, 1))
 
 
+class SteadyTests(unittest.TestCase):
+    def test_a_hum_goes_and_a_voice_stays(self):
+        """A weak tone that comes and goes like a voice, in a hum five times as strong and a noise that never changes."""
+        steady, time = ears.Steady(), np.arange(ears.RATE*20)/ears.RATE
+        noise = np.random.default_rng(1).standard_normal(len(time))*.002
+        speaks = (time > 15) & (time % 1 < .5)
+        sound = (.05*np.sin(2*np.pi*120*time) + noise + .01*np.sin(2*np.pi*600*time)*speaks).astype(np.float32)
+        clean = np.concatenate([steady.out_of(sound[i:i + ears.STEP]) for i in range(0, len(sound), ears.STEP)])
+        level = lambda sound, chosen: np.sqrt(np.mean(sound[chosen]**2))
+        voice, silence = speaks & (time % 1 > .1) & (time % 1 < .4), (time > 15) & (time % 1 > .6)
+        self.assertLess(level(sound, voice)/level(sound, silence), 1.1)
+        self.assertGreater(level(clean, voice)/level(clean, silence), 5)
+        self.assertAlmostEqual(level(clean, voice), .01/2**.5*steady.GAIN, delta=.006)
+
+
 class DistanceTests(unittest.TestCase):
     def test_calls_are_counted_for_each_place_and_state_of_the_room(self):
         """The user calls where the frame says so; the call from 3 m with the wardrobe open is lost once, and one is heard twice."""
@@ -191,7 +206,7 @@ class DistanceTests(unittest.TestCase):
                 self.called, self.asked, self.line = called, asked, None
 
             def hear(self, sound):
-                if self.line != words[-1]:
+                if self.line != words[-1] and "say once" in words[-1]:
                     self.line = words[-1]
                     if "wardrobe open, 3 m, 1 of 2" not in self.line:
                         for _ in range(2 if "1 of 2" in self.line else 1):

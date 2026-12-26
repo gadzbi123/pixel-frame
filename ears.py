@@ -1,8 +1,10 @@
 """Hear "Hello Jarvis", and pass on what is asked for after it.
 
 Runs beside the frame, as a service of its own, and does all its listening on this computer:
-no sound is kept and none is sent anywhere. It works in steps, each only after the one before:
+no sound is kept and none is sent anywhere. (Only --test keeps it, and only with --keep.)
+It works in steps, each only after the one before:
 
+  Steady    takes out the noise that never changes, such as the hum of a fan
   Call      a small net that listens all the time for "Hello Jarvis" and knows nothing else. It is eager:
             it misses few calls, but also takes other words for one, dozens of times in an hour of talk
   Reader    a speech recogniser, which has the last word on whether that was the call
@@ -339,6 +341,44 @@ class Reader:
 
 # Listening ----------------------------------------------------------------------
 
+class Steady:
+    """Takes the noise that never changes out of the sound: a fan, a power supply, the hum of a webcam.
+
+    A voice from across the room, or through a door, is often weaker than that. What sounds the same in half of
+    the last ten seconds is noise. It never takes all of a tone away, since the holes would sound like speech.
+    """
+    WINDOW, HOP = 512, 128
+    MEMORY = 10.       # seconds
+    LEAST = .3         # what stays of a tone that is only noise
+    BELOW = 150.       # no voice needs what lies under this
+    GAIN = 4.          # far voices are faint
+
+    def __init__(self):
+        self.window = np.sqrt(np.hanning(self.WINDOW + 1)[:-1]).astype(np.float32)
+        self.gain = np.full(self.WINDOW//2 + 1, self.GAIN/2, np.float32)  # the windows add up to 2
+        self.gain[:int(np.ceil(self.BELOW*self.WINDOW/RATE))] = 0
+        self.past: deque = deque(maxlen=round(self.MEMORY*RATE/STEP))
+        self.before = np.zeros(self.WINDOW - self.HOP, np.float32)
+        self.loud = np.zeros((4, len(self.gain)), np.float32)
+        self.rest = np.zeros(self.WINDOW - self.HOP, np.float32)
+
+    def out_of(self, sound: np.ndarray) -> np.ndarray:
+        sound = np.concatenate([self.before, sound])
+        self.before = sound[self.HOP - self.WINDOW:]
+        waves = np.fft.rfft(np.lib.stride_tricks.sliding_window_view(sound, self.WINDOW)[::self.HOP]*self.window)
+        loud = np.concatenate([self.loud, np.abs(waves)**2])
+        self.loud = loud[-4:]
+        self.past.append(loud[4:].mean(0))
+        smooth = np.lib.stride_tricks.sliding_window_view(loud, 5, axis=0).mean(-1)
+        voice = np.maximum(1 - np.median(self.past, axis=0)/(smooth + 1e-12), self.LEAST**2)**.5
+        clean = np.zeros(len(sound), np.float32)
+        clean[:len(self.rest)] = self.rest
+        for i, wave in enumerate(np.fft.irfft(waves*voice*self.gain)*self.window):
+            clean[i*self.HOP:i*self.HOP + self.WINDOW] += wave
+        self.rest = clean[self.HOP - self.WINDOW:].copy()
+        return np.clip(clean[:self.HOP - self.WINDOW], -1, 1)
+
+
 class Ears:
     """Follows the sound, 80 ms at a time: waits for the call, then for the end of the request."""
     PATIENCE = 5.      # seconds for the request to begin
@@ -350,7 +390,7 @@ class Ears:
 
     def __init__(self, reader: Reader, called=lambda fit: None, asked=lambda text, written: None,
                  nothing=lambda: None):
-        self.call, self.pauses, self.reader = Call(), Pauses(), reader
+        self.steady, self.call, self.pauses, self.reader = Steady(), Call(), Pauses(), reader
         self.called, self.asked, self.nothing = called, asked, nothing
         self.forget()
 
@@ -362,6 +402,7 @@ class Ears:
         self.call.forget()
 
     def hear(self, sound: np.ndarray) -> None:
+        sound = self.steady.out_of(sound)
         score = self.call.hear(sound)
         self.recent.append(sound)
         self.deaf = max(0, self.deaf - 1)
@@ -523,8 +564,10 @@ def test(distances: list[float], calls: int, rooms: list[str], keep: Path | None
             heard = 0
             for call in range(1, calls + 1):
                 before, asked, loud = len(got), len(read), 0.
-                tell(f'{place}, {call} of {calls}: say "Hello Jarvis, show giraffes"', 8)
-                for _ in range(round(8*RATE/STEP)):
+                tell(f'{place}, {call} of {calls}: say once "Hello Jarvis, show giraffes"', 6)
+                for step in range(round(12*RATE/STEP)):
+                    if step == round(6*RATE/STEP):
+                        tell(f"{place}, {call} of {calls}: thank you. Now quiet please …", 6)
                     piece = next(steps)
                     ears.hear(piece)
                     if keep:

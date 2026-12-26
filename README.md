@@ -115,6 +115,11 @@ network, so what it hears is neither kept nor sent. (Only `--test` can keep the 
 folder that you name with `--keep`.) Only a request to paint
 leaves the Pi, as words, because Codex paints it. If a request is not clear, the
 frame says so and does nothing. Without a microphone the service waits for one.
+
+Put the microphone where nothing is in the way of a voice. A noise that never
+changes, such as a fan, is taken out of the sound, but through the closed door of
+a wardrobe the frame notices only some of the calls and understands no requests.
+
 If `lsusb` does not list a webcam that is plugged in, unplug it and plug it in again.
 
 The net that knows the call, `call.npz`, is not in this repository: it learned
