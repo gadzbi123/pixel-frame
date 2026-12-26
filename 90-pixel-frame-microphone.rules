@@ -1,0 +1,2 @@
+# A webcam that was put to sleep often sends no sound after it wakes up, so USB sound devices stay awake.
+ACTION=="add|bind|change", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_interface", ATTR{bInterfaceClass}=="01", ATTR{../power/control}="on"

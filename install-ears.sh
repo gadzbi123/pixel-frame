@@ -24,6 +24,9 @@ as_owner "$PROJECT_DIR/.venv-ears/bin/python" "$PROJECT_DIR/ears.py" --fetch
 sed -e "s|@PROJECT_DIR@|$PROJECT_DIR|g" -e "s|@USER@|$OWNER|g" \
   "$PROJECT_DIR/pixel-frame-ears.service.in" > /etc/systemd/system/pixel-frame-ears.service
 chmod 644 /etc/systemd/system/pixel-frame-ears.service
+install -m 644 "$PROJECT_DIR/90-pixel-frame-microphone.rules" /etc/udev/rules.d/
+udevadm control --reload
+udevadm trigger --action=change --subsystem-match=usb
 systemctl daemon-reload
 systemctl enable pixel-frame-ears.service
 systemctl restart pixel-frame-ears.service
